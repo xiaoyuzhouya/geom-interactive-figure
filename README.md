@@ -69,9 +69,13 @@ C:\Users\<你的用户名>\.workbuddy\skills\geom-interactive-figure\
 
 放好后目录层级必须是 `.workbuddy\skills\geom-interactive-figure\SKILL.md`（别多套一层）。新建一个对话即被识别——**旧对话不会中途加载新技能**。
 
-**方式二：用发布包**
+**方式二：从本仓库取**
 
-下载 Release 或直接 `git clone` 本仓库，把整个 `geom-interactive-figure/` 目录放到上面的位置。
+```bash
+git clone https://github.com/xiaoyuzhouya/geom-interactive-figure.git
+```
+
+也可以点仓库页面的 **Code → Download ZIP**。解压后把整个 `geom-interactive-figure/` 目录放到上面的位置（别把里层再套一层）。
 
 ---
 
