@@ -1,0 +1,2264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>几何交互图</title>
+<style>
+  :root{
+    --bg:#ffffff;
+    --ink:#1a1a1a;
+    --ink2:#5b6672;
+    --line:#2c3e50;
+    --dyn:#c0392b;
+    --aux:#8a94a0;
+    --locus:#d98324;
+    --panel:#f7f8fa;
+    --border:#dfe4ea;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden}
+  body{
+    background:var(--bg);color:var(--ink);
+    font:18px/1.55 "Source Han Sans SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;flex-direction:column;
+    -webkit-font-smoothing:antialiased;
+    touch-action:manipulation;
+  }
+  header{
+    flex:0 0 auto;display:flex;align-items:center;gap:16px;
+    padding:10px 20px;border-bottom:1px solid var(--border);
+  }
+  /* 标题是可以让步的那一项：窄窗口先让它省略，按钮一个都不能丢 */
+  #title{font-size:20px;font-weight:600;letter-spacing:.5px;white-space:nowrap;
+         flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+  #qbar{display:flex;gap:8px;margin-left:8px}
+  .qbtn{
+    font:inherit;font-size:16px;padding:5px 16px;border-radius:999px;cursor:pointer;
+    border:1px solid var(--border);background:#fff;color:var(--ink2);
+    transition:all .15s;
+  }
+  .qbtn:hover{border-color:var(--line);color:var(--ink)}
+  .qbtn.on{background:var(--line);border-color:var(--line);color:#fff;font-weight:600}
+  .spacer{flex:1}
+  /* 页头右侧原来是 #readout 读数条，1.6.3 已整块删除：
+     它跟右栏「实时数据」重复，又会把结论提前摆在页头。
+     量都在右栏和滑块数值里，页头右侧留白。 */
+  main{flex:1 1 auto;display:flex;min-height:0}
+  #stageWrap{flex:1 1 auto;position:relative;min-width:0;background:#fff}
+  svg#stage{display:block;width:100%;height:100%;cursor:crosshair}
+  /* 手写批注层：叠在 SVG 之上。默认 pointer-events:none ——
+     拖红点、点字母、拉滑块的手感一点都不受它影响；点开「手写」才接管指针。 */
+  #inkCv{position:absolute;inset:0;width:100%;height:100%;
+         pointer-events:none;touch-action:none;cursor:crosshair}
+  body.ink-on #inkCv{pointer-events:auto}
+  /* 橡皮圈：跟着指针走，让老师看清"这一下要擦掉多大一块" */
+  #inkRing{position:absolute;left:-100px;top:-100px;width:26px;height:26px;margin:-13px 0 0 -13px;
+           border-radius:50%;border:1.5px dashed var(--ink2);background:rgba(255,255,255,.35);
+           pointer-events:none;display:none}
+  body.ink-erase #inkRing{display:block}
+  /* 课堂缩放控件：放在页头，和小问按钮同一行。
+     不浮在画布上 —— 浮层总会碰上某个字母，挪进页头就永不遮挡图形。
+     只缩放图形与字母，题面和右栏不动：后排要看清的是图，不是读数。 */
+  #zoomCtl{flex:0 0 auto;display:flex;align-items:center;margin-left:8px;
+           background:#fff;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+  #zoomCtl button{font:inherit;font-size:15px;line-height:1;padding:6px 9px;border:0;
+                  background:transparent;cursor:pointer;color:var(--ink2)}
+  #zoomCtl button:hover:not(:disabled){background:#eef1f5;color:var(--ink)}
+  #zoomCtl button:disabled{color:#c4ccd6;cursor:default}
+  #zoomPct{min-width:56px;font-size:14px;font-variant-numeric:tabular-nums}
+  #zoomPct.dirty{color:var(--dyn);font-weight:600}
+  #zoomCtl .sep{width:1px;height:16px;background:var(--border)}
+  /* 放大后可以在空白处按住拖动平移；没放大时保持原来的十字光标 */
+  body.zoomed svg#stage{cursor:grab}
+  body.panning svg#stage{cursor:grabbing}
+  /* 平移滑轨：一根竖的管上下、一根横的管左右，钉在图形区两条边上。
+     只在倍率 ≠ 100% 时出现 —— 100% 时没有可平移的余量，摆两根滑轨纯属挡图形。
+     放大（>100%）和缩小（<100%）都要出现：缩小时图变小、四周空出白边，
+     正好把图推到一角（另一边留给手写板书），也需要滑轨。
+     拇指长度 = 可见比例：放大时 1/倍率（放得越大拇指越短、能走的路越长），
+     缩小时就是倍率本身（图占画布多少，拇指就占轨道多少）。 */
+  /* 轨道要看得见：缩小的图下面是整片白，只有一根细灰线时会被读成"分隔线"。
+     做成一条浅色圆槽 + 里面一颗深色滑块，才一眼认得出是滚动条。 */
+  .sbar{position:absolute;z-index:4;display:none;border-radius:6px;cursor:pointer;touch-action:none;
+        background:rgba(26,26,26,.055)}
+  body.zoomed .sbar{display:block}
+  #scrollY{right:5px;top:10px;bottom:34px;width:12px}
+  #scrollX{left:10px;right:30px;bottom:11px;height:12px}
+  /* 滑块：比槽窄一圈、深两档。投影到后排时 .30 的灰看不见，这里用 .45 */
+  .sbar i{position:absolute;display:block;border-radius:4px;background:rgba(26,26,26,.45)}
+  .sbar:hover i,.sbar.active i{background:rgba(26,26,26,.66)}
+  #scrollY i{left:2px;width:8px;height:40px;top:0}
+  #scrollX i{top:2px;height:8px;width:40px;left:0}
+  aside{
+    flex:0 0 312px;border-left:1px solid var(--border);background:var(--panel);
+    display:flex;flex-direction:column;min-height:0;transition:flex-basis .2s;
+  }
+  aside.off{flex-basis:0;overflow:hidden;border-left:none}
+  #sideScroll{overflow-y:auto;padding:12px 16px 10px;flex:1 1 auto}
+  .sec{margin-bottom:12px}
+  .sec h3{
+    font-size:14px;font-weight:600;color:var(--ink2);letter-spacing:1.5px;
+    margin-bottom:6px;text-transform:uppercase;
+  }
+  /* ---------- 题面带：题干横贯全宽，永不压缩 ----------
+     右栏只有 312px，题干放进去要么被挤成一行、要么被裁半句。
+     题面原文是解题条件，任何窗口高度下都必须整句可见，
+     所以单独占一条带，宽到能一行读完（长题最多两行）。 */
+  #briefBar{
+    flex:0 0 auto;display:flex;gap:12px;align-items:flex-start;
+    padding:9px 20px 10px;border-bottom:1px solid var(--border);background:#fff;
+  }
+  #briefBar .blabel{
+    flex:0 0 auto;font-size:14px;font-weight:600;color:var(--ink2);
+    letter-spacing:1px;padding-top:4px;user-select:none;
+  }
+  #qbrief{font-size:17.5px;line-height:1.6;color:var(--ink)}
+  /* 多问共用的大前提（"在△ABC中，AB=AC……"）：常驻在题面带里，换小问时不跟着变。
+     字号仍小半档（层次靠字号和那条虚线），但**颜色必须和本问一样是墨黑**——
+     2026-12-08 老师明确要求：题目的字要黑，淡一档的蓝灰在投影上像"没写完的批注"。 */
+  .bbody{flex:1 1 auto;min-width:0;max-height:36vh;overflow-y:auto}
+  .bbody.scrollable{
+    -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),rgba(0,0,0,.06));
+    mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),rgba(0,0,0,.06));
+  }
+  #qstem{font-size:15.5px;line-height:1.45;color:var(--ink);max-height:none;overflow:visible}
+  #qstem:empty{display:none}
+  #qstem + #qbrief{margin-top:5px;padding-top:5px;border-top:1px dashed #d9e0e8}
+  #qnote{font-size:14.5px;color:var(--ink2);margin-top:6px}
+  .param{margin-bottom:10px}
+  .paramHead{display:flex;justify-content:space-between;align-items:baseline;font-size:15px;margin-bottom:4px}
+  .paramVal{font-family:"Cambria Math",serif;font-size:18px;color:var(--dyn);font-weight:600}
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;width:100%;height:26px;background:transparent;cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track{height:4px;background:#cdd4dc;border-radius:2px}
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:var(--dyn);
+    border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);margin-top:-8px;
+  }
+  input[type=range]::-moz-range-track{height:4px;background:#cdd4dc;border-radius:2px}
+  input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--dyn);border:3px solid #fff}
+  .keys{display:flex;flex-wrap:wrap;gap:6px}
+  .kbtn{
+    font:inherit;font-size:14px;padding:5px 11px;border-radius:6px;cursor:pointer;
+    border:1px solid var(--border);background:#fff;color:var(--ink);
+    display:inline-flex;align-items:center;gap:1px;line-height:1.5;
+  }
+  .kbtn:hover{border-color:var(--dyn);color:var(--dyn)}
+  #dataBox{
+    font-family:"Cambria Math","Times New Roman",serif;font-size:16.5px;
+    border-top:1px dashed #ccd3db;padding-top:8px;
+  }
+  #dataBox .row{display:flex;justify-content:space-between;padding:1.5px 0}
+  #dataBox .row span:last-child{font-weight:600;color:var(--ink)}
+  #dataBox .row.hi span:last-child{color:var(--dyn)}
+  .toggles{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px}
+  .toggles label{
+    display:flex;align-items:center;gap:7px;font-size:14.5px;padding:4px 0;cursor:pointer;color:var(--ink);
+  }
+  .toggles input{width:15px;height:15px;accent-color:#2c3e50;cursor:pointer;flex:0 0 auto}
+  footer{
+    flex:0 0 auto;display:flex;align-items:center;gap:14px;
+    padding:7px 20px;border-top:1px solid var(--border);
+    font-size:14px;color:var(--ink2);
+  }
+  footer kbd{
+    font-family:ui-monospace,Consolas,monospace;font-size:14px;
+    background:#eef1f5;border:1px solid #d3dae2;border-radius:4px;padding:1px 6px;
+  }
+  #fsBtn, #exportBtn{
+    font:inherit;font-size:14px;padding:4px 12px;border-radius:6px;cursor:pointer;
+    border:1px solid var(--border);background:#fff;
+  }
+  #exportBtn:hover,#fsBtn:hover{border-color:var(--line);color:var(--line)}
+  /* 手写工具条：贴着"导出/全屏"左边，挤不下的窗口先丢键盘提示，别丢工具 */
+  #inkTools{display:flex;align-items:center;gap:6px;margin-left:auto;
+            padding-left:12px;border-left:1px solid var(--border)}
+  #inkTools button{font:inherit;font-size:14px;padding:4px 9px;border-radius:6px;cursor:pointer;
+                   border:1px solid var(--border);background:#fff;color:var(--ink2);line-height:1.2}
+  #inkTools button:hover{border-color:var(--line);color:var(--line)}
+  #inkTools button.on{border-color:var(--dyn);color:var(--dyn);background:#fdf3f2;font-weight:600}
+  #inkSw{display:flex;gap:5px;align-items:center}
+  .swatch{width:18px;height:18px;border-radius:50%;cursor:pointer;padding:0;
+          border:2px solid #fff;box-shadow:0 0 0 1px var(--border)}
+  .swatch.on{box-shadow:0 0 0 2px var(--ink)}
+  #inkTools .sep{width:1px;height:18px;background:var(--border);margin:0 2px}
+  /* 图层开关：用 body 上的类控制 */
+  body.hide-given #l-given{display:none}
+  body.hide-dyn   #l-dyn{display:none}
+  body.hide-aux   #l-aux{display:none}
+  /* 答案层：画出来的结论（直角符号、答案辅助线……）。默认关——
+     图上一出现直角符号，学生就不用推了，所以必须老师点了才给 */
+  body.hide-ans   #l-ans{display:none}
+  body.hide-locus #l-locus{display:none}
+  body.hide-labels #l-labels{display:none}
+  body.hide-data  #dataBox{display:none}
+  body.hide-grid  #l-grid{display:none}
+  /* 标签必须跟随所属元素的显隐，否则会出现孤立的字母 */
+  body.hide-given .lbl-given,
+  body.hide-aux   .lbl-aux,
+  body.hide-ans   .lbl-ans,
+  body.hide-dyn   .lbl-dyn{display:none}
+
+  /* ---------- 逐条开关：辅助线不止一条时，每一条都能单独隐显 ----------
+     做法：给每个辅助元素（线、圆、点、填充、记号）连同它的字母一起打
+     data-tag，关掉时只给这一个加 data-off="1"。
+     与总开关 hide-aux 是"与"的关系：总开关关掉，逐条开关连同图形一起消失。
+     -------------------------------------------------------------------- */
+  [data-off="1"]{display:none}
+  #auxList{
+    display:none;flex-wrap:wrap;gap:4px;margin:1px 0 6px;
+    max-height:57px;overflow-y:auto;scrollbar-width:thin;   /* 细项多时内部滚动，不撑破 720p */
+  }
+  #auxList.on{display:flex}
+  .achip.ans.on{border-color:var(--dyn);color:var(--dyn)}
+  .achip{
+    font:inherit;font-size:14px;line-height:1.45;padding:1px 9px;border-radius:999px;
+    border:1px dashed var(--border);background:#fff;color:#9aa3ad;cursor:pointer;
+    white-space:nowrap;
+  }
+  .achip.on{border:1px solid var(--aux);color:var(--ink);background:#e9edf1}
+  .achip:hover{border-color:var(--aux)}
+  .achip.seq{margin-left:auto;border-style:solid}
+  .achip.seq:hover{color:var(--ink);border-color:var(--line)}
+  /* SVG 文本 */
+  /* 注意：这里绝不能统一写 fill。CSS 声明优先级高于元素上的 fill 属性，
+     一写就把"动点红、辅助灰、答案红"整套语义色全部盖成墨色（1.5.4 之前的 bug）。
+     只给没写 fill 的文字兜底，写了的按写的显示。 */
+  #stage text{
+    font-family:"Source Han Sans SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+    paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round;
+  }
+  #stage text:not([fill]){fill:var(--ink)}
+  #stage text.math{font-family:"Cambria Math","Times New Roman",serif;font-style:italic}
+  #stage .ptext{font-family:"Cambria Math","Times New Roman",serif;font-style:italic;font-weight:600}
+  #stage circle.handle{cursor:grab}
+  #stage circle.handle:active{cursor:grabbing}
+  #stage .halo{pointer-events:none}
+
+  /* ---------- 轻量公式排版 ---------- */
+  /* 题面里 \frac{a}{b} 与 x^2、x_1 会被转成真分数与上下标 */
+  sup,sub{font-size:.72em;line-height:0;position:relative;vertical-align:baseline}
+  sup{top:-.42em}
+  sub{bottom:-.24em}
+  .frac{
+    display:inline-flex;flex-direction:column;vertical-align:-.52em;
+    text-align:center;margin:0 3px;line-height:1.12;font-size:.92em;
+  }
+  .frac .fnum{border-bottom:1.2px solid currentColor;padding:0 3px}
+  .frac .fden{padding:0 3px}
+
+  /* ---------- 矮屏自适应（720p 投影） ----------
+     1280×720 时右栏只有约 312px，题目+动点+数据会溢出，
+     数据一旦被挤出可视区，老师就看不见读数。
+     题干已经移到顶部题面带（不再受右栏高度影响）；
+     右栏只剩动点与读数，滑块与数据都不许收缩。
+     ------------------------------------------------ */
+  @media (max-height: 820px){
+    #sideScroll{display:flex;flex-direction:column;min-height:0;padding:9px 14px 8px}
+    #sideScroll > .sec{flex:0 0 auto;margin-bottom:8px}
+    #briefBar{padding:6px 14px 7px}
+    .sec h3{margin-bottom:4px}
+    /* 矮屏上开关改成三列、辅助线细项压紧：
+       细项条是给"逐条讲辅助线"用的，不该把题干挤掉一行——挤掉的是解题条件 */
+    .toggles{grid-template-columns:repeat(3,1fr);gap:1px 4px}
+    .toggles label{font-size:14px;gap:4px;padding:3px 0}
+    #auxList{max-height:52px;gap:3px}      /* 两行胶囊正好放下，不出现内部滚动 */
+    .achip{font-size:14px;line-height:1.2;padding:1px 7px}
+    #qbrief{font-size:16px;line-height:1.5}
+    #qstem{font-size:15.5px;line-height:1.45}
+    #qnote{font-size:14px;line-height:1.45;margin-top:4px}
+    .param{margin-bottom:7px}
+    .keys{gap:5px}
+    .kbtn{font-size:14px;padding:3px 9px}
+    #dataBox{font-size:15.5px;padding-top:5px}
+    #dataBox .row{padding:0.5px 0}
+  }
+  /* 矮屏下先收「提示语」，把版面让给动点与读数 */
+  @media (max-height: 780px){
+    #noteSec{display:none}
+    /* 两块滑块的题（如"边转边改比例"）在 720p 会挤掉题面最后一行，压紧滑块行 */
+    .param{margin-bottom:4px}
+    .paramHead{font-size:14px;margin-bottom:2px}
+    input[type=range]{height:20px}
+    .paramVal{font-size:16px}
+  }
+  /* 再矮（预览面板、小窗口 ≈600px 高）：底部展示区压紧，
+     否则「辅助+答案」全开时右栏会溢出 60~80px，实时数据被挤掉下半截。
+     这里牺牲的是「关键位置」快捷按钮（滑块照拖）与「显示」标题，
+     读数与开关一个都不能少。 */
+  @media (max-height: 660px){
+    #sideScroll{padding:6px 14px 5px}
+    #sideScroll > .sec{margin-bottom:5px}
+    #fixedFoot{padding:5px 14px 0}
+    #fixedFoot .sec-flat > h3{display:none}
+    #keyStates{display:none}
+    .sec-flat{margin-bottom:4px}
+    #auxList{max-height:40px;gap:2px}
+    .achip{padding:0 6px}
+    #dataBox{padding-top:3px}
+    #dataBox .row{padding:0}
+    .toggles label{padding:2px 0}
+    .param{margin-bottom:2px}
+    .paramHead{margin-bottom:0;font-size:13px}
+    input[type=range]{height:16px}
+  }
+
+  /* ---------- 右栏下半固定区：显示开关 + 函数图像 ---------- */
+  #fixedFoot{
+    flex:0 0 auto;padding:10px 16px 0;
+    border-top:1px solid var(--border);
+    background:var(--panel);
+  }
+  .sec-flat{margin-bottom:8px}
+  #graphWrap{
+    flex:0 0 auto;
+    margin:0 0 14px;
+    aspect-ratio:1.9;
+    background:#fff;
+    border:1px solid var(--border);border-radius:8px;
+    display:none;overflow:hidden;
+  }
+  body.show-graph #graphWrap{display:block}
+  aside.off #graphWrap{display:none}
+  #graph{display:block;width:100%;height:100%}
+  #graph text{
+    font-family:"Source Han Sans SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+    fill:var(--ink2);
+  }
+  #graph text.glabel{
+    font-family:"Cambria Math","Times New Roman",serif;font-style:italic;
+  }
+  @media (max-width:780px){
+    aside{flex-basis:230px}
+    header{padding:8px 12px;gap:10px}
+    #title{font-size:16px}
+  }
+  /* 标题先让一步字号，别一上来就靠省略号 */
+  @media (max-width:1120px){
+    #title{font-size:17px}
+  }
+  /* 窄一点先把键盘提示让出去：手写工具是点得到的手，提示只是备忘录 */
+  @media (max-width:1200px){
+    footer .khint{display:none}
+  }
+</style>
+</head>
+<body class="hide-ans">
+
+<header>
+  <div id="title">几何交互图</div>
+  <div id="qbar"></div>
+  <div id="zoomCtl">
+    <button id="zoomOut" title="缩小一档（快捷键 −）">−</button>
+    <span class="sep"></span>
+    <button id="zoomPct" title="恢复 100% 并回到图形中央（快捷键 0）">100%</button>
+    <span class="sep"></span>
+    <button id="zoomIn" title="放大一档（快捷键 +）">＋</button>
+  </div>
+  <div class="spacer"></div>
+</header>
+
+<div id="briefBar">
+  <span class="blabel">题目</span>
+  <div class="bbody">
+    <div id="qstem"></div>
+    <div id="qbrief"></div>
+  </div>
+</div>
+
+<main>
+  <div id="stageWrap">
+    <svg id="stage" xmlns="http://www.w3.org/2000/svg"></svg>
+    <canvas id="inkCv"></canvas>
+    <div id="inkRing"></div>
+    <div id="scrollY" class="sbar" title="上下移动图形（也可在图上按住拖动）"><i></i></div>
+    <div id="scrollX" class="sbar" title="左右移动图形（也可在图上按住拖动）"><i></i></div>
+  </div>
+  <aside id="side">
+    <div id="sideScroll">
+      <div class="sec" id="noteSec">
+        <h3>操作提示</h3>
+        <div id="qnote"></div>
+      </div>
+      <div class="sec">
+        <h3>动点</h3>
+        <div id="params"></div>
+        <div class="keys" id="keyStates"></div>
+      </div>
+      <div class="sec">
+        <h3>实时数据</h3>
+        <div id="dataBox"></div>
+      </div>
+    </div>
+    <!-- 开关与图像固定在下半部：滚动题目时它们不会跑掉 -->
+    <div id="fixedFoot">
+      <div class="sec sec-flat">
+        <h3>显示</h3>
+        <div class="toggles" id="toggles"></div>
+        <!-- 辅助线的逐条开关（只在辅助元素≥2 时才出现） -->
+        <div id="auxList"></div>
+      </div>
+      <div id="graphWrap"><svg id="graph" xmlns="http://www.w3.org/2000/svg"></svg></div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <span class="khint"><kbd>←</kbd><kbd>→</kbd> 微调</span>
+  <span class="khint"><kbd>Shift</kbd>+<kbd>←→</kbd> 大步</span>
+  <span class="khint"><kbd>空格</kbd> 自动演示</span>
+  <span class="khint"><kbd>1</kbd>…<kbd>9</kbd> 切小问</span>
+  <span class="khint"><kbd>F</kbd> 全屏</span>
+  <span class="khint"><kbd>P</kbd> 收起面板</span>
+  <div id="inkTools">
+    <button id="inkBtn" title="手写批注（D）：点开后在图上圈画，再点一下收起才能拖动动点">手写</button>
+    <span id="inkSw"></span>
+    <button id="inkW" title="笔头粗细">细笔</button>
+    <span class="sep"></span>
+    <button id="inkErase" title="橡皮（E）：擦过哪里就擦掉哪里">橡皮</button>
+    <button id="inkUndo" title="撤销（Ctrl+Z）">撤销</button>
+    <button id="inkClear" title="清空本页笔迹">清空</button>
+  </div>
+  <button id="exportBtn">导出 PNG</button>
+  <button id="fsBtn">全屏</button>
+</footer>
+
+<script>
+/* ============================================================
+   MODEL —— 每道题只改这一段。改完即成。
+   要求：本块内自包含（只用 Math 与本块内定义的函数），
+        不引用 DOM，以便 scripts/selftest.mjs 离线复算。
+   ============================================================ */
+/* ---- MODEL START ---- */
+function dist(a, b){ return Math.hypot(a.x - b.x, a.y - b.y); }
+
+const MODEL = {
+  title: '将军饮马 · 最短路径',
+  view: {xmin:-3.1, xmax:4.1, ymin:-3.7, ymax:3.6},
+
+  params: [
+    {key:'t', label:'t（点 P 的横坐标）', min:-2.9, max:3.9, step:0.02, value:-1}
+  ],
+
+  questions: [
+    {
+      id:'q1', label:'(1)',
+      brief:'直线 l 同侧有两点 A、B，点 P 在 l 上运动。求 PA+PB 的最小值。',
+      note:'拖动红点或滑块，观察 PA+PB 的变化。',
+      view:{xmin:-3.1, xmax:4.1, ymin:-1.0, ymax:3.6},
+      layers:{aux:false}
+    },
+    {
+      id:'q2', label:'(2)',
+      brief:'作 A 关于 l 的对称点 A′，说明为什么 PA+PB ≥ A′B。',
+      note:'因为 PA = PA′，所以 PA+PB = PA′+PB ≥ A′B，等号当 A′、P、B 共线时成立。',
+      view:{xmin:-3.1, xmax:4.1, ymin:-3.7, ymax:3.6},
+      layers:{aux:true}
+    }
+  ],
+
+  compute(P, q){
+    const t = P.t;
+    const A  = {x:-2, y:3,   name:'A'};
+    const B  = {x:3,  y:1.8, name:'B'};
+    const Pp = {x:t,  y:0,   name:'P', kind:'dyn', lp:'br'};
+    const As = {x:-2, y:-3,  name:'A′', kind:'aux', lp:'b'};
+
+    const AP = dist(A, Pp);
+    const PB = dist(B, Pp);
+    const MIN = dist(As, B);
+    const showMin = !!(q && q.layers && q.layers.aux);
+
+    const data = [
+      ['t', t.toFixed(2)],
+      ['PA', AP.toFixed(2)],
+      ['PB', PB.toFixed(2)],
+      ['PA+PB', (AP + PB).toFixed(2)]
+    ];
+    if (showMin) data.push(['最小值 A′B', MIN.toFixed(2)]);
+
+    return {
+      pts: {A, B, P:Pp, 'A′':As},
+      segs: [
+        {p1:[-2.95, 0], p2:[3.95, 0], kind:'given', label:'l', labelAt:0.96, labelDy:-14},
+        {a:'A', b:'P', kind:'given'},
+        {a:'P', b:'B', kind:'given'},
+        {a:'A', b:'A′', kind:'aux', dash:true},
+        {a:'A′', b:'P', kind:'aux', dash:true},
+        {a:'A′', b:'B', kind:'aux'}
+      ],
+      data,
+      dataHi: 3,
+      drag: 'P',
+      project: (x, y) => x
+    };
+  },
+
+  keyStates: [
+    {label:'最短位置', params:{t:1.125}}
+  ],
+
+  // y-x 图像：引擎自己扫全参数域，不需要手写采样
+  // 这里画 PA+PB 随 t 的变化，最小值处是一道 V 形的谷底
+  graph: {
+    on: true,
+    xLabel: 't',
+    yLabel: 'PA+PB',
+    series: [
+      {label:'PA+PB', color:'var(--dyn)',
+       get: sc => dist(sc.pts.A, sc.pts.P) + dist(sc.pts.P, sc.pts.B)}
+    ]
+  },
+
+  tests: [
+    {name:'对称性 PA = PA′（t = -1）', params:{t:-1},
+     check:(s, p) => Math.abs(dist(s.pts.A, s.pts.P) - dist(s.pts['A′'], s.pts.P)) < 1e-9,
+     expect:'两段长度相等'},
+    {name:'PA+PB ≥ A′B（随机 40 点）',
+     check:(s, p) => {
+       for (let i = 0; i <= 40; i++){
+         const tt = -3.2 + i * (7.4 / 40);
+         const sc = MODEL.compute({t:tt}, MODEL.questions[0]);
+         const v = dist(sc.pts.A, sc.pts.P) + dist(sc.pts.P, sc.pts.B);
+         if (v < dist(sc.pts['A′'], sc.pts.B) - 1e-9) return false;
+       }
+       return true;
+     },
+     expect:'恒不小于 A′B'},
+    {name:'t = 1.125 时取到最小值', params:{t:1.125},
+     check:(s, p) => {
+       const v = dist(s.pts.A, s.pts.P) + dist(s.pts.P, s.pts.B);
+       return Math.abs(v - dist(s.pts['A′'], s.pts.B)) < 1e-6;
+     },
+     expect:'PA+PB = A′B ≈ 6.93'}
+  ]
+};
+
+/* ---- MODEL END ---- */
+</script>
+
+<script>
+/* ============================================================
+   ENGINE —— 通用渲染/交互引擎。正常出题不需要改这里。
+   ============================================================ */
+(function(){
+'use strict';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const state = {
+  params: {},
+  q: null,
+  qIndex: 0,
+  scene: null,
+  S: null,
+  playing: false,
+  raf: 0,
+  dragPt: null,
+  locus: null,
+  gcache: null,
+  showAnswers: true,
+  // 课堂缩放：zoom 是"屏幕倍率"（跨小问保持），pan 是"看哪儿"（换问归零，模型单位）
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  bbox: null,
+  // 逐条开关：被单独关掉的辅助元素 data-tag 集合（跨小问保留）
+  auxOff: new Set(),
+  auxItems: [],
+  auxSig: ''
+};
+
+const $ = id => document.getElementById(id);
+
+/* ---------- 视图：数学坐标 → 像素坐标（等比，不裁切） ---------- */
+function computeView(svg){
+  const r = svg.getBoundingClientRect();
+  const w = Math.max(r.width, 320), h = Math.max(r.height, 240);
+
+  const V = (state.q && state.q.view) || MODEL.view;
+  let {xmin, xmax, ymin, ymax} = V;
+  const ar = w / h;
+  const cw = xmax - xmin, ch = ymax - ymin;
+  if (cw / ch < ar){
+    const nw = ch * ar, cx = (xmin + xmax) / 2;
+    xmin = cx - nw / 2; xmax = cx + nw / 2;
+  } else {
+    const nh = cw / ar, cy = (ymin + ymax) / 2;
+    ymin = cy - nh / 2; ymax = cy + nh / 2;
+  }
+
+  /* 课堂缩放：把视野绕「视窗中心 + 平移量」收窄，z = 1 就是原始取景。
+     先钳住平移量再收窄 —— 能拖多远由倍率决定：|z−1| 倍的一半视野。
+     放大时是「还能往外看多少」，缩小时是「四周空出的白边有多宽」，
+     两种情况下钳位值都是 span·|z−1|/2（span 是当前可见跨度），
+     恰好等于"图始终留在画布内"的极限 —— 所以缩小时怎么推都不会把图推出画面。
+     缩回 100% 时上限为 0，图自动回中央，不会被拖丢。 */
+  const z = state.zoom || 1;
+  if (z !== 1 || state.panX || state.panY){
+    const vw = xmax - xmin, vh = ymax - ymin;
+    const k = Math.abs(z - 1) / (2 * z);
+    const mx = vw * k, my = vh * k;
+    const px = Math.max(-mx, Math.min(mx, state.panX || 0));
+    const py = Math.max(-my, Math.min(my, state.panY || 0));
+    state.panX = px; state.panY = py;
+    const cx = (xmin + xmax) / 2 + px, cy = (ymin + ymax) / 2 + py;
+    const hw = vw / 2 / z, hh = vh / 2 / z;
+    xmin = cx - hw; xmax = cx + hw; ymin = cy - hh; ymax = cy + hh;
+  }
+
+  return {xmin, xmax, ymin, ymax, w, h,
+    px: x => (x - xmin) / (xmax - xmin) * w,
+    py: y => h - (y - ymin) / (ymax - ymin) * h,
+    ux: sx => xmin + sx / w * (xmax - xmin),
+    uy: sy => ymin + (h - sy) / h * (ymax - ymin),
+    fs: Math.min(28, Math.max(14, w / 68)),
+    lw: Math.max(2, w / 620)
+  };
+}
+
+/* ---------- SVG 小工具 ---------- */
+function el(tag, attrs, parent){
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const k in attrs){
+    if (attrs[k] !== undefined && attrs[k] !== null) n.setAttribute(k, attrs[k]);
+  }
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function layer(id, parent){
+  const g = el('g', {id:id}, parent);
+  return g;
+}
+
+/* ---------- 轻量公式 ----------
+   HTML 区域（题面、数据行、按钮）支持：
+     x^2  或 x^{2}        → 上标
+     x_1  或 x_{n+1}      → 下标
+     \frac{a}{b}          → 真分数
+   先转义再替换，题目里的「∠A < ∠B」「a > 0」不会被当成标签。
+   ------------------------------------------------------------------ */
+function esc(s){
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function rich(s){
+  if (s == null) return '';
+  let t = esc(s);
+  // 分式：支持两层简单嵌套（分子分母内可含 ^{} 或 _{}，但不能含花括号）
+  for (let i = 0; i < 2; i++){
+    t = t.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,
+      (m, a, b) => `<span class="frac"><span class="fnum">${a}</span><span class="fden">${b}</span></span>`);
+  }
+  t = t.replace(/\^\{([^{}]*)\}/g, '<sup>$1</sup>').replace(/\^(\w)/g, '<sup>$1</sup>');
+  t = t.replace(/_\{([^{}]*)\}/g, '<sub>$1</sub>').replace(/_(\w)/g, '<sub>$1</sub>');
+  t = t.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  return t;
+}
+
+/* ---------- SVG 文字只能放纯字符：
+   把 ^2 折成 ²、_1 折成 ₁，分式退成 a/b ---------- */
+const SUP_MAP = {'0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹',
+                 '+':'⁺','-':'⁻','n':'ⁿ','m':'ᵐ','(': '⁽',')':'⁾','i':'ⁱ'};
+const SUB_MAP = {'0':'₀','1':'₁','2':'₂','3':'₃','4':'₄','5':'₅','6':'₆','7':'₇','8':'₈','9':'₉',
+                 '+':'₊','-':'₋','n':'ₙ','m':'ₘ','i':'ᵢ','j':'ⱼ','k':'ₖ'};
+function plain(s){
+  if (s == null) return '';
+  let t = String(s);
+  t = t.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, (m, a, b) => `${a}/${b}`);
+  const up = c => SUP_MAP[c] || c;
+  const dn = c => SUB_MAP[c] || c;
+  t = t.replace(/\^\{([^{}]*)\}/g, (m, g) => Array.from(g).map(up).join(''));
+  t = t.replace(/\^(\w)/g, (m, c) => up(c));
+  t = t.replace(/_\{([^{}]*)\}/g, (m, g) => Array.from(g).map(dn).join(''));
+  t = t.replace(/_(\w)/g, (m, c) => dn(c));
+  return t;
+}
+
+/* ---------- 渲染 ---------- */
+function render(){
+  if (!state.scene || !state.S) return;
+  const S = state.S;
+  const svg = $('stage');
+  const sc = state.scene;
+
+  svg.setAttribute('viewBox', `0 0 ${S.w} ${S.h}`);
+
+  // 清空除 defs 外的所有子节点
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+  const L = {
+    grid:  layer('l-grid',  svg),
+    given: layer('l-given', svg),
+    aux:   layer('l-aux',   svg),
+    ans:   layer('l-ans',   svg),
+    locus: layer('l-locus', svg),
+    dyn:   layer('l-dyn',   svg),
+    labels:layer('l-labels',svg)
+  };
+
+  // 网格（默认关闭，仅在开启时绘制）
+  if (document.body.classList.contains('show-grid')) drawGrid(L.grid, S);
+
+  const P = (name) => {
+    const p = sc.pts[name];
+    if (!p) return null;
+    return {x: S.px(p.x), y: S.py(p.y), raw: p};
+  };
+
+  const kindLayer = k => L[k] || L.given;
+
+  /* ---------- 逐条开关的登记 ----------
+     kind 为 'aux'（辅助线）或 'ans'（画出来的结论）的元素，各自领一个 tag：
+     MODEL 里写了 tag 就用，没写就自动取；名字取学生也认得的——
+     线段 "AD"、点 "P"、圆 "圆"、直角 "∠H"、等长 "=AF"。
+     一个元素一个开关，**绝不合并**：一个按钮管两条线，讲课时没法用。
+     ------------------------------------------------------------------ */
+  const auxSeen = [];
+  const switchable = k => k === 'aux' || k === 'ans';
+  const auxAttr = (tag, label, kind) => {
+    if (!tag) return null;
+    // 同一个 tag 第二次出现，说明是另一块图形 —— 必须另起一个开关，
+    // 否则会出现"一个按钮管两个直角符号"，讲课时没法单独藏其中一个
+    let t = String(tag), n = 2;
+    while (auxSeen.some(a => a.tag === t)) t = String(tag) + '·' + (n++);
+    auxSeen.push({tag:t, label: label || t, kind: kind || 'aux'});
+    return {'data-tag': t, 'data-off': state.auxOff.has(t) ? '1' : null};
+  };
+  const auxTagOf = o => {
+    if (o.tag) return o.tag;
+    if (o.a && o.b) return o.a + o.b;          // 线段：两端点名字就是它最好的名字
+    return null;
+  };
+  const mark = (node, attrs) => {
+    if (node && attrs) Object.keys(attrs).forEach(k => { if (attrs[k] != null) node.setAttribute(k, attrs[k]); });
+    return node;
+  };
+
+  // 已占位的标签框，供后面的点标签避让
+  const placed = [];
+
+  // 圆
+  (sc.circles || []).forEach((c, i) => {
+    const o = P(c.o) || (c.center ? {x:S.px(c.center[0]), y:S.py(c.center[1])} : null);
+    if (!o) return;
+    const r = typeof c.r === 'function' ? c.r(sc) : c.r;
+    const node = el('circle', {
+      cx:o.x, cy:o.y, r: Math.abs(r) * (S.w / (S.xmax - S.xmin)),
+      fill:'none',
+      stroke: ansColor(c.kind, 'var(--line)'),
+      'stroke-width': S.lw * 0.85,
+      'stroke-dasharray': c.dash ? `${S.lw*3} ${S.lw*3}` : null
+    }, kindLayer(c.kind));
+    if (switchable(c.kind)) mark(node, auxAttr(c.tag || 'circle' + i, c.tagLabel || '圆', c.kind));
+  });
+
+  // 多边形（填充）
+  (sc.polys || []).forEach((py, i) => {
+    const ds = py.p.map(n => { const q = P(n); return q ? `${q.x},${q.y}` : null; }).filter(Boolean);
+    if (ds.length < 3) return;
+    const node = el('polygon', {
+      points: ds.join(' '),
+      fill: py.fill || 'rgba(44,62,80,.07)',
+      stroke: py.stroke || 'none',
+      'stroke-width': py.w ? py.w * S.lw : 0,
+      'stroke-dasharray': py.dash ? `${S.lw*4} ${S.lw*3.5}` : null,
+      'stroke-linejoin': 'round'
+    }, kindLayer(py.kind));
+    if (switchable(py.kind)) mark(node, auxAttr(py.tag || 'poly' + i, py.tagLabel || '阴影', py.kind));
+  });
+
+  // 函数曲线 / 折线 / 色带
+  // 用线段拼一条抛物线会用掉几十个节点，每个节点各领一个开关，讲课时没法用；
+  // 这里一条曲线 = 一个 <path> = 一个开关。pts 也可以写成 get(sc) 现算。
+  (sc.curves || []).forEach((cv, i) => {
+    const raw = typeof cv.get === 'function' ? cv.get(sc) : cv.pts;
+    if (!raw || raw.length < 2) return;
+    const k = cv.kind || 'given';
+    const d = raw.map((p, j) => `${j ? 'L' : 'M'}${S.px(p[0]).toFixed(2)},${S.py(p[1]).toFixed(2)}`).join(' ')
+      + (cv.close ? ' Z' : '');
+    // 有 fill 的（缺口色带、阴影）默认不描边，描边只留给真正的曲线
+    const filled = !!cv.fill;
+    const node = el('path', {
+      d,
+      fill: filled ? cv.fill : 'none',
+      stroke: (filled && cv.stroke == null) ? 'none'
+        : ansColor(k, k === 'dyn' ? 'var(--dyn)' : 'var(--line)'),
+      'stroke-width': (cv.w || 1) * S.lw * 1.15,
+      'stroke-dasharray': cv.dash ? `${S.lw*4} ${S.lw*3.5}` : null,
+      'stroke-linejoin': 'round',
+      'stroke-linecap': 'round'
+    }, kindLayer(k));
+    if (switchable(k)) mark(node, auxAttr(cv.tag || 'curve' + i, cv.tagLabel || '曲线', k));
+  });
+
+  // 线段
+  (sc.segs || []).forEach((s, i) => {
+    let a, b;
+    if (s.a && s.b){ a = P(s.a); b = P(s.b); }
+    else if (s.p1 && s.p2){
+      a = {x:S.px(s.p1[0]), y:S.py(s.p1[1])};
+      b = {x:S.px(s.p2[0]), y:S.py(s.p2[1])};
+    }
+    if (!a || !b) return;
+    const k = s.kind || 'given';
+    const color = ansColor(k, k === 'dyn' ? 'var(--dyn)' : 'var(--line)');
+    const node = el('line', {
+      x1:a.x, y1:a.y, x2:b.x, y2:b.y,
+      stroke:color,
+      'stroke-width': (s.w || 1) * S.lw,
+      'stroke-dasharray': s.dash ? `${S.lw*4} ${S.lw*3.5}` : null,
+      'stroke-linecap':'round'
+    }, kindLayer(k));
+
+    // 每段线各自一条开关：它的名字（AD、FD……）就是右栏那个按钮的名字
+    const at = switchable(k)
+      ? auxAttr(auxTagOf(s) || 'seg' + i, s.tagLabel || (s.a && s.b ? plain(s.a + s.b) : '线' + (i + 1)), k)
+      : null;
+    mark(node, at);
+
+    if (s.label){
+      const t = s.labelAt == null ? 0.5 : s.labelAt;
+      const lx = a.x + (b.x - a.x) * t, ly = a.y + (b.y - a.y) * t;
+      const txt = plain(s.label);
+      const lab = el('text', {
+        x: lx + (s.labelDx || 0), y: ly + (s.labelDy || -12),
+        'font-size': S.fs * 0.92, 'text-anchor':'middle',
+        class: 'math lbl-' + k, fill:'var(--ink2)'
+      }, L.labels);
+      lab.textContent = txt;
+      mark(lab, at);
+      placed.push({
+        x: lx + (s.labelDx || 0) - txt.length * S.fs * 0.34,
+        y: ly + (s.labelDy || -12) - S.fs * 0.78,
+        w: txt.length * S.fs * 0.72, h: S.fs
+      });
+    }
+  });
+
+  // 轨迹（MODEL 直接给出的优先，其次用 locusAuto 自动扫描）
+  const locusData = (sc.locus && sc.locus.length > 1) ? sc.locus : state.locus;
+  if (locusData && locusData.length > 1 && !locusData.some(v => v == null)){
+    const d = locusData.map((p, i) => `${i ? 'L' : 'M'}${S.px(p.x).toFixed(2)},${S.py(p.y).toFixed(2)}`).join(' ');
+    el('path', {
+      d, fill:'none', stroke:'var(--locus)', 'stroke-width': S.lw * 1.1,
+      'stroke-dasharray': `${S.lw*2} ${S.lw*2.5}`, opacity: .95
+    }, L.locus);
+  }
+
+  // 点
+  const order = Object.keys(sc.pts);
+  order.forEach(id => {
+    const pt = sc.pts[id];
+    if (!pt || pt.hidden) return;
+    const c = P(id);
+    if (!c) return;
+    const k = pt.kind || 'given';
+    const isDyn = k === 'dyn';
+    const color = ansColor(k, isDyn ? 'var(--dyn)' : 'var(--line)');
+    const r = isDyn ? S.fs * 0.42 : S.fs * 0.26;
+
+    if (isDyn){
+      el('circle', {cx:c.x, cy:c.y, r: r * 2.6, fill:'rgba(192,57,43,.14)'}, L.dyn);
+    }
+    // 顶点一律实心（板书习惯：点是"点上去的一个墨点"，不是小圆圈）
+    const dot = el('circle', {
+      cx:c.x, cy:c.y, r,
+      fill: isDyn ? 'var(--dyn)' : color,
+      stroke: 'none', 'stroke-width': 0,
+      class: isDyn ? 'handle' : null
+    }, isDyn ? L.dyn : (k === 'aux' ? L.aux : L.given));
+
+    // 辅助点也是一条可单独关掉的项（如垂足 P）
+    const pat = switchable(k) ? auxAttr(pt.tag || 'p' + id, pt.tagLabel || plain(pt.name || id), k) : null;
+    mark(dot, pat);
+
+    if (isDyn){
+      dot.style.cursor = 'grab';
+      dot.dataset.handle = id;
+    }
+
+    // 标签（自动避让：与已放标签重叠时换方向）
+    if (pt.name !== false){
+      const name = plain(pt.name || id);
+      const pos = placeLabel(c.x, c.y, name, S.fs, pt.lp || 'tr', placed);
+      placed.push(pos.box);
+      const ptext = el('text', {
+        x: pos.x, y: pos.y,
+        'font-size': S.fs, 'text-anchor': pos.anchor,
+        class:'ptext lbl-' + k, fill: isDyn ? 'var(--dyn)' : (k === 'aux' ? 'var(--aux)' : 'var(--ink)')
+      }, L.labels);
+      ptext.textContent = name;
+      mark(ptext, pat);
+    }
+  });
+
+  // 直角标记（kind:'aux' 的两处直角合成一个"直角"开关：分开讲没有意义）
+  const m = sc.marks || {};
+  (m.right || []).forEach(r => {
+    const v = P(r.v), a = P(r.a), b = P(r.b);
+    if (!v || !a || !b) return;
+    // 直角符号大小跟着这个角的两条边自适应：
+    // 固定取 S.fs 时，在跨半屏的大图上只有一个点那么大，投屏后等于没画
+    const legMin = Math.min(Math.hypot(a.x - v.x, a.y - v.y), Math.hypot(b.x - v.x, b.y - v.y));
+    const s = Math.min(S.fs * 1.35, Math.max(S.fs * 0.55, legMin * 0.11));
+    const u1 = unit(a.x - v.x, a.y - v.y), u2 = unit(b.x - v.x, b.y - v.y);
+    if (!u1 || !u2) return;
+    const p1 = {x:v.x + u1.x * s, y:v.y + u1.y * s};
+    const p3 = {x:v.x + u2.x * s, y:v.y + u2.y * s};
+    const p2 = {x:p1.x + u2.x * s, y:p1.y + u2.y * s};
+    const kk = r.kind || 'given';
+    const nm = plain(String(r.v));
+    mark(el('path', {
+      d:`M${p1.x},${p1.y} L${p2.x},${p2.y} L${p3.x},${p3.y}`,
+      fill:'none', stroke: kk === 'ans' ? 'var(--dyn)' : 'var(--ink2)', 'stroke-width':S.lw*0.8
+    }, kindLayer(kk)), switchable(kk)
+      ? auxAttr(r.tag || ('直角@' + r.v), r.tagLabel || ('∠' + nm), kk) : null);
+  });
+
+  // 等长标记
+  (m.tick || []).forEach(tk => {
+    const a = P(tk.a), b = P(tk.b);
+    if (!a || !b) return;
+    const n = tk.n || 1;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    const u = unit(b.x - a.x, b.y - a.y);
+    if (!u) return;
+    const nx = -u.y, ny = u.x;
+    const len = S.fs * 0.34;
+    const kk = tk.kind || 'given';
+    const at = switchable(kk)
+      ? auxAttr(tk.tag || ('等长@' + tk.a + tk.b), tk.tagLabel || ('=' + plain(String(tk.a)) + plain(String(tk.b))), kk)
+      : null;
+    for (let i = 0; i < n; i++){
+      const off = (i - (n - 1) / 2) * S.fs * 0.25;
+      const cx = mx + u.x * off, cy = my + u.y * off;
+      mark(el('line', {
+        x1: cx - nx * len, y1: cy - ny * len,
+        x2: cx + nx * len, y2: cy + ny * len,
+        // 刻线也要跟着 kind 变颜色：答案的刻线是"推出来的结论"，必须红；
+        // 辅助的刻线灰。都写 ink2 的话「辅助+答案」全开时分不清哪道是结论
+        stroke: ansColor(kk, 'var(--ink2)'), 'stroke-width':S.lw*0.9
+      }, kindLayer(kk)), at);
+    }
+  });
+
+  // 自由文本
+  (sc.texts || []).forEach((tx, i) => {
+    const kk = tx.kind || 'given';
+    const node = el('text', {
+      x:S.px(tx.x), y:S.py(tx.y),
+      'font-size': tx.size || S.fs,
+      'text-anchor': tx.anchor || 'middle',
+      fill: tx.color || 'var(--ink2)',
+      class: (tx.math ? 'math ' : '') + 'lbl-' + kk
+    }, L.labels);
+    node.textContent = plain(tx.s);
+    if (switchable(kk)) mark(node, auxAttr(tx.tag || 'text' + i, tx.tagLabel || plain(tx.s).slice(0, 6), kk));
+  });
+
+  // 自定义扩展（需要 DOM 时用）
+  if (typeof MODEL.extra === 'function') MODEL.extra(svg, {S, scene: sc, P, layer: L, el});
+
+  // 辅助线逐条开关：按这一问实际画出的辅助元素重建（只在名单变化时才动 DOM）
+  syncAuxChips(auxSeen);
+
+  bindDrag();
+  updateUI();
+}
+
+/* kind → 颜色：已知深蓝、辅助灰、答案红（红=推出来的结论，别再和已知条件混在一起） */
+function ansColor(kind, base){
+  if (kind === 'aux') return 'var(--aux)';
+  if (kind === 'ans') return 'var(--dyn)';
+  return base;
+}
+
+function unit(dx, dy){
+  const L = Math.hypot(dx, dy);
+  return L < 1e-9 ? null : {x:dx / L, y:dy / L};
+}
+
+/* ---------- 标签避让 ----------
+   动点走到折线端点时常与固定顶点重合，两个字母叠成一团。
+   先按指定方向放，若与已放标签相交，就换下一个方向；
+   八个方向都冲突时取重叠面积最小的那个。
+   ------------------------------------------------------------------ */
+const LP_DIRS = ['tr','br','tl','bl','r','l','t','b'];
+
+function labelPos(cx, cy, fs, lp){
+  const off = fs * 0.82;
+  const dx = lp.includes('l') ? -off : (lp.includes('r') ? off : 0);
+  const dy = lp.includes('b') ? off * 1.5 : (lp.includes('t') ? -off * 0.9 : fs * 0.32);
+  const anchor = lp.includes('l') ? 'end' : (lp.includes('r') ? 'start' : 'middle');
+  return {x: cx + dx, y: cy + dy, anchor};
+}
+
+function overlapArea(a, b){
+  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return (ox > 0 && oy > 0) ? ox * oy : 0;
+}
+
+function placeLabel(cx, cy, text, fs, prefer, placed){
+  const w = Math.max(1, text.length) * fs * 0.72;
+  const h = fs * 1.02;
+  const boxOf = p => ({
+    x: p.anchor === 'start' ? p.x - 1 : (p.anchor === 'end' ? p.x - w : p.x - w / 2),
+    y: p.y - h * 0.78, w, h
+  });
+  const cands = [prefer].concat(LP_DIRS.filter(d => d !== prefer));
+  let best = null, bestOv = Infinity;
+  for (const d of cands){
+    const p = labelPos(cx, cy, fs, d);
+    const box = boxOf(p);
+    const ov = placed.reduce((acc, b) => acc + overlapArea(box, b), 0);
+    if (ov === 0) return {x: p.x, y: p.y, anchor: p.anchor, box};
+    if (ov < bestOv){ bestOv = ov; best = {x: p.x, y: p.y, anchor: p.anchor, box}; }
+  }
+  return best;
+}
+
+function drawGrid(g, S){
+  const step = Math.max(0.5, Math.round((S.xmax - S.xmin) / 14 * 2) / 2);
+  for (let x = Math.ceil(S.xmin / step) * step; x < S.xmax; x += step){
+    el('line', {x1:S.px(x), y1:0, x2:S.px(x), y2:S.h, stroke:'#eef1f5', 'stroke-width':1}, g);
+  }
+  for (let y = Math.ceil(S.ymin / step) * step; y < S.ymax; y += step){
+    el('line', {x1:0, y1:S.py(y), x2:S.w, y2:S.py(y), stroke:'#eef1f5', 'stroke-width':1}, g);
+  }
+}
+
+/* ---------- 参数全域扫描 ----------
+   引擎自己遍历整个参数域，不再让每道题手写采样循环。
+   两个用途：① y-x 函数图像  ② 从动点轨迹
+   ------------------------------------------------------------------ */
+function paramRange(key){
+  const p = MODEL.params.find(x => x.key === key) || MODEL.params[0];
+  const cur = state.q && state.q.params && state.q.params[key];
+  return {
+    p,
+    lo: cur && cur.min != null ? cur.min : p.min,
+    hi: cur && cur.max != null ? cur.max : p.max
+  };
+}
+
+function scanGraph(){
+  const g = MODEL.graph;
+  if (!g) return null;
+  const key = g.x || MODEL.params[0].key;
+  const {p, lo, hi} = paramRange(key);
+  const N = Math.max(40, Math.min(600, g.samples || 180));
+  const sig = [state.qIndex, lo, hi, N].join('|');
+  if (state.gcache && state.gcache.sig === sig) return state.gcache.data;
+
+  const base = readParams();
+  const series = (g.series || []).map(s => Object.assign({}, s, {pts: []}));
+  for (let i = 0; i <= N; i++){
+    const t = lo + (hi - lo) * i / N;
+    let sc = null;
+    try { sc = MODEL.compute(Object.assign({}, base, {[key]: t}), state.q); } catch (_) { sc = null; }
+    series.forEach(s => {
+      let v = null;
+      try {
+        v = typeof s.get === 'function' ? s.get(sc)
+          : (s.key && sc ? sc[s.key] : (sc && sc.pts && s.pt ? sc.pts[s.pt].y : null));
+      } catch (_) { v = null; }
+      s.pts.push({x: t, y: (typeof v === 'number' && isFinite(v)) ? v : null});
+    });
+  }
+
+  let dmin = Infinity, dmax = -Infinity;
+  series.forEach(s => s.pts.forEach(q => {
+    if (q.y == null) return;
+    if (q.y < dmin) dmin = q.y;
+    if (q.y > dmax) dmax = q.y;
+  }));
+  if (!isFinite(dmin)){ dmin = 0; dmax = 1; }
+
+  let ymin, ymax;
+  if (dmax - dmin < 1e-9){
+    // 全程恒定：给上下余量，水平线才画得出来
+    const pad = Math.max(1, Math.abs(dmax) * 0.35);
+    ymin = dmin - pad; ymax = dmax + pad;
+  } else if (dmin >= 0 && dmin < dmax * 0.6){
+    // 长度、面积这类非负量从 0 起，符合教材画法（负的 y 轴会让学生困惑）
+    ymin = 0;
+    ymax = dmax + (dmax - dmin) * 0.10;
+  } else {
+    const pad = (dmax - dmin) * 0.10;
+    ymin = dmin - pad; ymax = dmax + pad;
+  }
+  if (g.yMin != null) ymin = g.yMin;
+  if (g.yMax != null) ymax = g.yMax;
+
+  const data = {xKey: key, xmin: lo, xmax: hi, ymin, ymax, series, def: g};
+  state.gcache = {sig, data};
+  return data;
+}
+
+function scanLocus(){
+  const cfg = MODEL.locusAuto;
+  if (!cfg || !cfg.pt) return null;
+  const {p, lo, hi} = paramRange(MODEL.params[0].key);
+  const N = Math.max(20, Math.min(400, cfg.samples || 80));
+  const base = readParams();
+  const out = [];
+  for (let i = 0; i <= N; i++){
+    const t = lo + (hi - lo) * i / N;
+    let pt = null;
+    try {
+      const sc = MODEL.compute(Object.assign({}, base, {[p.key]: t}), state.q);
+      pt = sc && sc.pts && sc.pts[cfg.pt];
+    } catch (_) { pt = null; }
+    out.push(pt && isFinite(pt.x) && isFinite(pt.y) ? {x: pt.x, y: pt.y} : null);
+  }
+  return out;
+}
+
+/* ---------- 绘制 y-x 图像 ---------- */
+function drawGraph(){
+  const wrap = $('graphWrap');
+  if (!MODEL.graph || !document.body.classList.contains('show-graph')) return;
+  const r = wrap.getBoundingClientRect();
+  if (r.width < 40 || r.height < 40) return;
+
+  const g = scanGraph();
+  if (!g || !g.series.length) return;
+
+  const svg = $('graph');
+  const w = Math.round(r.width), h = Math.round(r.height);
+  const sig = [state.gcache.sig, w, h, state.qIndex].join('|');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+  const pad = {l: 40, r: 14, t: 24, b: 22};
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+  const X = x => pad.l + (x - g.xmin) / ((g.xmax - g.xmin) || 1) * iw;
+  const Y = y => pad.t + ih - (y - g.ymin) / ((g.ymax - g.ymin) || 1) * ih;
+  const fmt = v => Math.abs(v) >= 100 ? v.toFixed(0) : (Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+
+  // 曲线与坐标轴只在尺寸/小问变化时重建，拖动时只挪游标
+  if (svg.__sig !== sig){
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    el('rect', {x:0, y:0, width:w, height:h, fill:'#fff'}, svg);
+
+    // 水平网格与 y 刻度
+    const ticks = 3;
+    for (let i = 0; i <= ticks; i++){
+      const yv = g.ymin + (g.ymax - g.ymin) * i / ticks;
+      const yy = Y(yv);
+      el('line', {x1:pad.l, y1:yy, x2:pad.l + iw, y2:yy, stroke:'#eef1f5', 'stroke-width':1}, svg);
+      el('text', {x:pad.l - 6, y:yy + 3.5, 'font-size':10, 'text-anchor':'end',
+        fill:'#9aa4b0'}, svg).textContent = fmt(yv);
+    }
+    // 坐标轴
+    el('line', {x1:pad.l, y1:pad.t, x2:pad.l, y2:pad.t + ih, stroke:'#9aa4b0', 'stroke-width':1.1}, svg);
+    el('line', {x1:pad.l, y1:pad.t + ih, x2:pad.l + iw, y2:pad.t + ih, stroke:'#9aa4b0', 'stroke-width':1.1}, svg);
+
+    // x 轴两端
+    el('text', {x:pad.l, y:pad.t + ih + 14, 'font-size':10, 'text-anchor':'middle', fill:'#9aa4b0'}, svg)
+      .textContent = fmt(g.xmin);
+    el('text', {x:pad.l + iw, y:pad.t + ih + 14, 'font-size':10, 'text-anchor':'middle', fill:'#9aa4b0'}, svg)
+      .textContent = fmt(g.xmax);
+
+    // 标题（轴名放在标题里，避免和刻度数字挤在角落）
+    const ttl = g.def.title ||
+      [g.def.yLabel, g.def.xLabel].filter(Boolean).join(' ~ ');
+    if (ttl) el('text', {x: 8, y: 14, 'font-size': 10.5, class: 'glabel',
+      fill: '#5b6672'}, svg).textContent = ttl;
+
+    // 曲线
+    g.series.forEach(s => {
+      let d = '', pen = false;
+      s.pts.forEach(q => {
+        if (q.y == null){ pen = false; return; }
+        d += (pen ? 'L' : 'M') + X(q.x).toFixed(2) + ',' + Y(q.y).toFixed(2) + ' ';
+        pen = true;
+      });
+      if (d) el('path', {
+        d, fill:'none', stroke: s.color || 'var(--dyn)', 'stroke-width': 2.2,
+        'stroke-linejoin':'round', 'stroke-linecap':'round'
+      }, svg);
+    });
+    svg.__sig = sig;
+  }
+
+  // 游标：跟随当前参数值
+  const K = svg.querySelector('#gCursor') ||
+    el('g', {id:'gCursor'}, svg);
+  while (K.firstChild) K.removeChild(K.firstChild);
+  const curX = state.params[g.xKey];
+  const px = X(curX);
+  el('line', {
+    x1:px, y1:pad.t, x2:px, y2:pad.t + ih,
+    stroke:'var(--dyn)', 'stroke-width':1, 'stroke-dasharray':'3 3', opacity:.5
+  }, K);
+
+  g.series.forEach(s => {
+    let v = null;
+    try {
+      v = typeof s.get === 'function' ? s.get(state.scene)
+        : (s.key && state.scene ? state.scene[s.key] : null);
+    } catch (_) { v = null; }
+    if (typeof v !== 'number' || !isFinite(v)) return;
+    el('circle', {
+      cx:px, cy:Y(v), r:3.6,
+      fill: s.color || 'var(--dyn)', stroke:'#fff', 'stroke-width':1.5
+    }, K);
+  });
+}
+
+/* ---------- 参数与重算 ---------- */
+function readParams(){
+  const out = {};
+  MODEL.params.forEach(p => { out[p.key] = state.params[p.key]; });
+  return out;
+}
+
+function update(){
+  state.scene = MODEL.compute(readParams(), state.q);
+  state.bbox = sceneBBox(state.scene);
+  state.locus = MODEL.locusAuto ? scanLocus() : null;
+  render();
+  drawGraph();
+}
+
+/* 图形自身的外框中心。放大时锚它，而不是锚"视窗中心"——
+   视窗中心可能落在为补图留的空白里，按它放大会把下面半截裁掉。 */
+function sceneBBox(sc){
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  if (!sc || !sc.pts) return null;
+  for (const k in sc.pts){
+    const p = sc.pts[k];
+    if (!p || !isFinite(p.x) || !isFinite(p.y)) continue;
+    if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
+    if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+  }
+  return (x0 <= x1) ? {cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, x0, x1, y0, y1} : null;
+}
+
+function setParam(key, v){
+  const p = MODEL.params.find(x => x.key === key);
+  if (!p) return;
+  const cur = state.q && state.q.params && state.q.params[key];
+  const lo = cur && cur.min != null ? cur.min : p.min;
+  const hi = cur && cur.max != null ? cur.max : p.max;
+  state.params[key] = Math.min(hi, Math.max(lo, v));
+  const inp = document.querySelector(`input[data-param="${key}"]`);
+  if (inp) inp.value = state.params[key];
+  update();
+}
+
+/* ---------- 拖点 ---------- */
+function bindDrag(){
+  const svg = $('stage');
+  const handles = svg.querySelectorAll('[data-handle]');
+  handles.forEach(h => {
+    h.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      state.dragPt = h.dataset.handle;
+      try { h.setPointerCapture?.(e.pointerId); } catch (_) { /* 模拟事件或已释放，忽略 */ }
+      stopPlay();
+    });
+  });
+  if (svg.__dragBound) return;
+  svg.__dragBound = true;
+  svg.addEventListener('pointermove', e => {
+    const sc = state.scene;
+    if (!state.dragPt || !sc || !sc.project) return;
+    // project 可以是函数（所有点共用），也可以是 {点名: 函数}（每个动点各自投影）
+    const fn = typeof sc.project === 'function' ? sc.project : sc.project[state.dragPt];
+    if (typeof fn !== 'function') return;
+    const S = state.S, r = svg.getBoundingClientRect();
+    const x = S.ux(e.clientX - r.left), y = S.uy(e.clientY - r.top);
+    const t = fn(x, y);
+    if (t != null && isFinite(t)) setParam(MODEL.params[0].key, t);
+  });
+  const end = () => { state.dragPt = null; };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+  svg.addEventListener('pointerleave', end);
+}
+
+/* ---------- 自动演示 ---------- */
+function togglePlay(){
+  if (state.playing){ stopPlay(); return; }
+  state.playing = true;
+  const p = MODEL.params[0];
+  let dir = 1;
+  const tick = () => {
+    if (!state.playing) return;
+    let v = state.params[p.key] + dir * p.step * 3;
+    if (v >= p.max){ v = p.max; dir = -1; }
+    if (v <= p.min){ v = p.min; dir = 1; }
+    state.params[p.key] = v;
+    update();
+    state.raf = requestAnimationFrame(tick);
+  };
+  state.raf = requestAnimationFrame(tick);
+}
+function stopPlay(){
+  state.playing = false;
+  cancelAnimationFrame(state.raf);
+}
+
+/* ---------- UI ---------- */
+function buildUI(){
+  $('title').textContent = MODEL.title || '几何交互图';
+  // 多问共用的大前提：常驻题面带，切小问时不变
+  const stemEl = $('qstem');
+  if (stemEl) stemEl.innerHTML = rich(MODEL.stem || '');
+
+  // 小问按钮
+  const bar = $('qbar');
+  bar.innerHTML = '';
+  MODEL.questions.forEach((q, i) => {
+    const b = document.createElement('button');
+    b.className = 'qbtn';
+    b.textContent = q.label;
+    b.onclick = () => setQuestion(i);
+    bar.appendChild(b);
+  });
+
+  renderParams();
+
+  // 关键位置（按当前小问过滤）
+  renderKeyStates();
+
+  // 图层开关
+  const tg = $('toggles');
+  tg.innerHTML = '';
+  let defs = MODEL.toggles ? MODEL.toggles.slice() : [
+    {cls:'hide-given', label:'已知', on:true},
+    {cls:'hide-dyn',   label:'动点', on:true},
+    {cls:'hide-aux',   label:'辅助线', on:false},
+    {cls:'hide-labels',label:'字母', on:true},
+    {cls:'hide-data',  label:'数据', on:true}
+  ];
+  // 「答案」默认关：图上的直角符号、结论读数都算答案，学生不该一上来就看见
+  defs.push({cls:'hide-ans', label:'答案', on:false});
+  // 老的那个只控制关键位置按钮上写不写答案文字，跟图形答案分开，免得互相牵连
+  if (MODEL.keyStates && MODEL.keyStates.length) defs.push({cls:'hide-answers', label:'按钮提示', on:true, action:'answers'});
+  if (MODEL.locusAuto) defs.push({cls:'hide-locus', label:'轨迹', on:true});
+  if (MODEL.graph) defs.push({cls:'show-graph', label:'图像', on:!!MODEL.graph.on});
+  defs.push({cls:'show-grid', label:'网格', on:false});
+
+  defs.forEach(t => {
+    const lab = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !!t.on;
+    cb.dataset.cls = t.cls;
+    if (t.action) cb.dataset.action = t.action;
+    cb.onchange = () => {
+      // 答案遮挡只影响按钮文字，不是图形图层
+      if (t.action === 'answers'){
+        state.showAnswers = cb.checked;
+        renderKeyStates();
+        return;
+      }
+      const forward = t.cls.startsWith('show-');
+      document.body.classList.toggle(t.cls, forward ? cb.checked : !cb.checked);
+      // 总开关打开 = 这一类全部显示：顺手清掉单条隐藏，否则勾上去还是缺几条
+      if ((t.cls === 'hide-aux' || t.cls === 'hide-ans') && cb.checked){
+        const kind = t.cls === 'hide-ans' ? 'ans' : 'aux';
+        (state.auxItems || []).forEach(u => { if (u.kind === kind) state.auxOff.delete(u.tag); });
+      }
+      render();
+      drawGraph();
+    };
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(t.label));
+    tg.appendChild(lab);
+  });
+
+  // 初始就把 show-* 类的默认值落到 body 上
+  defs.forEach(t => {
+    if (t.cls.startsWith('show-') && t.on) document.body.classList.add(t.cls);
+  });
+}
+
+function renderKeyStates(){
+  const ks = $('keyStates');
+  ks.innerHTML = '';
+  const CIRCLE = '①②③④⑤⑥⑦⑧⑨';
+  (MODEL.keyStates || [])
+    .filter(k => k.q == null || k.q === state.qIndex)
+    .forEach((k, i) => {
+      const b = document.createElement('button');
+      b.className = 'kbtn';
+      // 答案遮挡：先让学生自己找，老师揭示后再打开
+      // 文字包一层 span：按钮是 inline-flex，裸文本会被当匿名项、空格被吃掉
+      if (state.showAnswers) b.innerHTML = '<span>' + rich(k.label) + '</span>';
+      else {
+        b.innerHTML = '<span>位置 ' + (CIRCLE[i] || (i + 1)) + '</span>';
+        b.title = '答案已隐藏（右侧「显示」里可打开）';
+      }
+      b.onclick = () => {
+        stopPlay();
+        if (k.params) Object.keys(k.params).forEach(key => { state.params[key] = k.params[key]; });
+        if (k.q != null && k.q !== state.qIndex) setQuestion(k.q, true);
+        else { update(); syncInputs(); }
+      };
+      ks.appendChild(b);
+    });
+}
+
+function applyQuestionLayers(q){
+  state.auxOff.clear();          // 每一问从头来：上一问藏起来的条目不该带到这一问
+  const lay = (q && q.layers) || {};
+  const map = {
+    given:'hide-given', dyn:'hide-dyn', aux:'hide-aux',
+    labels:'hide-labels', data:'hide-data', locus:'hide-locus'
+  };
+  Object.keys(map).forEach(k => {
+    const on = lay[k] !== false;
+    document.body.classList.toggle(map[k], !on);
+  });
+  syncToggleUI();
+}
+
+function syncToggleUI(){
+  document.querySelectorAll('#toggles input[data-cls]').forEach(cb => {
+    const cls = cb.dataset.cls;
+    if (cb.dataset.action === 'answers'){ cb.checked = state.showAnswers; return; }
+    cb.checked = cls.startsWith('show-')
+      ? document.body.classList.contains(cls)
+      : !document.body.classList.contains(cls);
+  });
+}
+
+/* ---------- 辅助线 / 答案的逐条开关 ----------
+   一道题辅助线一多（AD、FD、垂足线、外接圆、两处直角……），一句一句讲才顺手：
+   "先连 AD"——点一下出来一条。**一个按钮只管一条**，不合并。
+   两个总开关：「辅助线」(aux) 管辅助线，「答案」(ans) 管画出来的结论。
+   细项与总开关是"与"的关系；总开关都关着时细项收起，不白占 720p 一行，
+   但若有细项被单独关着，它仍然留着——不然回不来。
+   ------------------------------------------------------------------ */
+function syncAuxChips(list){
+  const box = $('auxList');
+
+  const sig = list.map(u => u.tag + '|' + u.label + '|' + u.kind).join('|');
+  if (sig !== state.auxSig){
+    state.auxSig = sig;
+    box.innerHTML = '';
+    if (list.length >= 2){
+      list.forEach(it => {
+        const b = document.createElement('button');
+        b.className = 'achip' + (it.kind === 'ans' ? ' ans' : '');
+        b.dataset.tag = it.tag;
+        b.dataset.kind = it.kind;
+        b.textContent = it.label;
+        b.onclick = () => toggleAuxItem(it.tag);
+        box.appendChild(b);
+      });
+      const seq = document.createElement('button');
+      seq.className = 'achip seq';
+      seq.textContent = '逐条 ▶';
+      seq.title = '讲一步放一条；放完后再点一次，回到只留第一条，方便重讲一遍';
+      seq.onclick = () => revealNext();
+      box.appendChild(seq);
+    }
+  }
+  state.auxItems = list;
+
+  const auxOn = !document.body.classList.contains('hide-aux');
+  const ansOn = !document.body.classList.contains('hide-ans');
+  const anyHidden = list.some(u => state.auxOff.has(u.tag));
+  box.classList.toggle('on', list.length >= 2 && (auxOn || ansOn || anyHidden));
+  paintAuxChips();
+}
+
+function paintAuxChips(){
+  const box = $('auxList');
+  const auxOn = !document.body.classList.contains('hide-aux');
+  const ansOn = !document.body.classList.contains('hide-ans');
+  box.querySelectorAll('.achip[data-tag]').forEach(b => {
+    const isAns = b.dataset.kind === 'ans';
+    // "看得见"= 总开关开着 且 自己没被单独关掉；状态显示以这个为准，
+    // 否则总开关关着、胶囊却亮着，按钮在骗人
+    const visible = (isAns ? ansOn : auxOn) && !state.auxOff.has(b.dataset.tag);
+    b.classList.toggle('on', visible);
+    b.title = (isAns ? '答案：' : '辅助线：') + (visible ? '点击隐藏这一条' : '点击只显示这一条');
+  });
+}
+
+function auxItemKind(tag){
+  const it = (state.auxItems || []).find(u => u.tag === tag);
+  return it ? it.kind : 'aux';
+}
+
+function toggleAuxItem(tag){
+  const kind = auxItemKind(tag);
+  const masterCls = kind === 'ans' ? 'hide-ans' : 'hide-aux';
+  const masterOff = document.body.classList.contains(masterCls);
+  const hidden = state.auxOff.has(tag);
+
+  if (!masterOff && !hidden){
+    state.auxOff.add(tag);                       // 正显示着 → 只藏这一条
+  } else if (masterOff){
+    // 总开关关着时点某一项：只放这一条出来（同类的其它先收起），
+    // 这正是"讲一条放一条"需要的效果
+    document.body.classList.remove(masterCls);
+    (state.auxItems || []).forEach(u => {
+      if (u.kind === kind && u.tag !== tag) state.auxOff.add(u.tag);
+    });
+    state.auxOff.delete(tag);
+  } else {
+    state.auxOff.delete(tag);
+  }
+  syncToggleUI();
+  render();
+}
+
+function revealNext(){
+  const all = state.auxItems || [];
+  const canShow = u => (u.kind === 'ans'
+    ? !document.body.classList.contains('hide-ans')
+    : !document.body.classList.contains('hide-aux'));
+  let list = all.filter(canShow);
+  if (!list.length){                       // 两个总开关都关着：先把辅助线打开
+    document.body.classList.remove('hide-aux');
+    list = all.filter(canShow);
+  }
+  if (!list.length) return;
+  const shown = list.filter(u => !state.auxOff.has(u.tag)).length;
+  if (shown >= list.length){
+    // 已经放完：回到"只留第一条"，同一个班第二遍再讲
+    list.forEach((u, i) => { if (i) state.auxOff.add(u.tag); else state.auxOff.delete(u.tag); });
+  } else {
+    const next = list.find(u => state.auxOff.has(u.tag));
+    if (next) state.auxOff.delete(next.tag);
+  }
+  syncToggleUI();
+  render();
+}
+
+/* 滑块按小问渲染：q.showPar 指定这一问放出哪些参数，
+   不写就全放。多问题共用一个参数时靠 q.params 覆盖该问的 min/max/初值。 */
+function visibleParams(){
+  const q = state.q;
+  if (!q || !q.showPar) return MODEL.params;
+  return MODEL.params.filter(p => q.showPar.indexOf(p.key) >= 0);
+}
+
+function parLabel(key){
+  const p = MODEL.params.find(x => x.key === key);
+  const cur = state.q && state.q.params && state.q.params[key];
+  return (cur && cur.label) || (p && p.label) || key;
+}
+
+function renderParams(){
+  const box = $('params');
+  box.innerHTML = '';
+  visibleParams().forEach(p => {
+    const wrap = document.createElement('div');
+    wrap.className = 'param';
+    wrap.innerHTML = `
+      <div class="paramHead"><span>${rich(parLabel(p.key))}</span><span class="paramVal" data-val="${p.key}"></span></div>
+      <input type="range" data-param="${p.key}" min="${p.min}" max="${p.max}" step="${p.step}">
+    `;
+    box.appendChild(wrap);
+    const inp = wrap.querySelector('input');
+    inp.value = state.params[p.key];
+    inp.addEventListener('input', () => {
+      stopPlay();
+      state.params[p.key] = parseFloat(inp.value);
+      update();
+    });
+  });
+}
+
+function setQuestion(i, keepParam){
+  state.qIndex = i;
+  state.q = MODEL.questions[i];
+  state.panX = 0; state.panY = 0;   // 倍率保留（一节课一致），看哪儿回到中央
+  inkSetPage(i);       // 每个小问一张纸：翻页不清空、也不串页
+  const q = state.q;
+  if (q.params){
+    Object.keys(q.params).forEach(k => {
+      if (!keepParam && q.params[k].value != null) state.params[k] = q.params[k].value;
+    });
+  }
+  document.querySelectorAll('.qbtn').forEach((b, idx) => b.classList.toggle('on', idx === i));
+  $('qbrief').innerHTML = rich(q.brief || '');
+  markBriefOverflow();
+  $('qnote').innerHTML = rich(q.note || '');
+  // 没有提示语的题，不留一个空标题占位
+  const ns = $('noteSec');
+  if (ns) ns.style.display = (q.note || '').trim() ? '' : 'none';
+  applyQuestionLayers(q);
+  renderParams();
+  renderKeyStates();
+  syncInputs();
+  update();
+  if (state.S) layout();
+}
+
+function syncInputs(){
+  MODEL.params.forEach(p => {
+    const inp = document.querySelector(`input[data-param="${p.key}"]`);
+    if (inp){
+      const cur = state.q && state.q.params && state.q.params[p.key];
+      inp.min = cur && cur.min != null ? cur.min : p.min;
+      inp.max = cur && cur.max != null ? cur.max : p.max;
+      inp.value = state.params[p.key];
+    }
+    const v = document.querySelector(`[data-val="${p.key}"]`);
+    if (v) v.textContent = Number(state.params[p.key]).toFixed(2);
+  });
+}
+
+function updateUI(){
+  const sc = state.scene;
+  if (!sc) return;
+  syncInputs();
+
+  // 数据面板
+  const box = $('dataBox');
+  const data = sc.data || [];
+  box.innerHTML = '';
+  const ansOff = document.body.classList.contains('hide-ans');
+  data.forEach((row, i) => {
+    const d = document.createElement('div');
+    d.className = 'row' + (i === sc.dataHi ? ' hi' : '');
+    // row[2] 写成 'ans' 的行，是"要学生自己求的那个量"：答案关着时只留问号，
+    // 让学生知道题目要的是这个量，但看不见数值
+    const v = (row[2] === 'ans' && ansOff) ? '?' : row[1];
+    d.innerHTML = `<span>${rich(row[0])}</span><span>${rich(v)}</span>`;
+    box.appendChild(d);
+  });
+}
+
+/* ---------- 键盘 ---------- */
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'range') return;
+  const p = MODEL.params[0];
+  const big = e.shiftKey ? 10 : 1;
+  if (e.key === 'ArrowRight'){ stopPlay(); setParam(p.key, state.params[p.key] + p.step * big); e.preventDefault(); }
+  else if (e.key === 'ArrowLeft'){ stopPlay(); setParam(p.key, state.params[p.key] - p.step * big); e.preventDefault(); }
+  else if (e.code === 'Space'){ e.preventDefault(); togglePlay(); }
+  else if (e.key === 'f' || e.key === 'F'){ toggleFS(); }
+  else if (e.key === 'p' || e.key === 'P'){ $('side').classList.toggle('off'); requestAnimationFrame(layout); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')){ inkUndo(); e.preventDefault(); }
+  else if (e.key === '+' || e.key === '='){ zoomBy(+1); }
+  else if (e.key === '-' || e.key === '_'){ zoomBy(-1); }
+  else if (e.key === '0'){ zoomReset(); }
+  else if (e.key === 'd' || e.key === 'D'){ inkSetOn(!ink.on); }
+  else if (e.key === 'e' || e.key === 'E'){ inkSetErase(!ink.erase); }
+  else if (e.key === 'Escape'){ inkSetOn(false); }
+  else if (/^[1-9]$/.test(e.key)){
+    const i = parseInt(e.key, 10) - 1;
+    if (i < MODEL.questions.length) setQuestion(i);
+  }
+});
+
+/* ---------- 全屏 / 尺寸 ---------- */
+function toggleFS(){
+  if (!document.fullscreenElement){
+    document.documentElement.requestFullscreen?.();
+  } else {
+    document.exitFullscreen?.();
+  }
+}
+$('fsBtn').onclick = toggleFS;
+
+/* ---------- 导出 PNG ----------
+   序列化 SVG 时 var(--x) 与外部 CSS 都会失效，所以把当前颜色和
+   图层的隐藏状态一起内联进去，否则导出图会多出被隐藏的辅助线。
+   ------------------------------------------------------------------ */
+function buildExportSVG(svg){
+  const vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number);
+  const w = Math.round(vb[2] || 1280), h = Math.round(vb[3] || 800);
+
+  const clone = svg.cloneNode(true);
+  const cs = getComputedStyle(document.documentElement);
+  const vars = ['--bg','--ink','--ink2','--line','--dyn','--aux','--locus','--panel','--border']
+    .map(k => `${k}:${(cs.getPropertyValue(k) || '').trim()}`).join(';');
+
+  // 把当前 body 上的隐藏类翻成独立 SVG 里的规则
+  const hid = document.body.className.split(/\s+/)
+    .filter(c => c.startsWith('hide-'))
+    .map(c => c.slice(5));
+  const hidRules = hid.map(k => `#l-${k}{display:none}.lbl-${k}{display:none}`).join('')
+    + '[data-off="1"]{display:none}';   // 逐条关掉的辅助线也不能漏进导出图
+
+  const style = document.createElementNS(SVG_NS, 'style');
+  style.textContent = `
+    svg{${vars}}
+    text{font-family:"Source Han Sans SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+         paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+    text:not([fill]){fill:var(--ink)}
+    text.math{font-family:"Cambria Math","Times New Roman",serif;font-style:italic}
+    .ptext{font-family:"Cambria Math","Times New Roman",serif;font-style:italic;font-weight:600}
+    ${hidRules}
+  `;
+  clone.insertBefore(style, clone.firstChild);
+
+  const bg = document.createElementNS(SVG_NS, 'rect');
+  bg.setAttribute('x', 0); bg.setAttribute('y', 0);
+  bg.setAttribute('width', w); bg.setAttribute('height', h);
+  bg.setAttribute('fill', '#ffffff');
+  clone.insertBefore(bg, clone.firstChild);
+  clone.setAttribute('xmlns', SVG_NS);
+  clone.setAttribute('width', w);
+  clone.setAttribute('height', h);
+
+  return {str: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+    new XMLSerializer().serializeToString(clone)), w, h};
+}
+
+function exportPNG(){
+  const out = buildExportSVG($('stage'));
+  if (!out.w || !out.h) return;
+  const img = new Image();
+  img.onload = () => {
+    const sc = 2;
+    const cv = document.createElement('canvas');
+    cv.width = out.w * sc; cv.height = out.h * sc;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    drawInkOn(ctx, out.w, out.h, sc);   // 手写批注跟图一起进 PNG
+    cv.toBlob(b => {
+      if (!b) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = (MODEL.title || '几何图').replace(/[/\\:*?"<>|]/g, '·') + '.png';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }, 'image/png');
+  };
+  img.onerror = () => alert('导出失败，请直接截屏使用。');
+  img.src = out.str;
+}
+$('exportBtn').onclick = exportPNG;
+
+let rzTimer = 0;
+function markBriefOverflow(){
+  // 题面带整体（大前提 + 本问）超长时，滚的是整条带，不单独裁某一段
+  const bb = document.querySelector('#briefBar .bbody');
+  if (!bb) return;
+  bb.classList.toggle('scrollable', bb.scrollHeight > bb.clientHeight + 1);
+}
+
+function layout(){
+  state.S = computeView($('stage'));
+  render();
+  drawGraph();
+  markBriefOverflow();
+  inkPaint();          // 视图变了，笔迹要按新比例重画，才会一直咬住图形
+  syncZoomUI();
+}
+function onResize(){
+  clearTimeout(rzTimer);
+  rzTimer = setTimeout(layout, 60);
+}
+window.addEventListener('resize', onResize);
+document.addEventListener('fullscreenchange', onResize);
+window.addEventListener('webkitfullscreenchange', onResize);
+
+/* ---------- 课堂缩放 ----------
+   后排看不清就把图当场放大，讲完细节再缩回去。
+   约束一：只改图形区的取景，题面带和右栏一个字都不动。
+   约束二：缩放锚点可指定——按钮按中心缩放，Ctrl+滚轮按指针缩放（想放大哪儿就指哪儿）。
+   约束三：能拖多远由放大量决定，缩回 100% 时上限为 0，图自动回中央，拖不丢。
+   ------------------------------------------------------------------ */
+const ZOOM = {min: 0.6, max: 3, step: 0.2};
+function zoomClamp(z){ return Math.max(ZOOM.min, Math.min(ZOOM.max, z)); }
+
+function zoomAt(z2, sx, sy){
+  const S = state.S;
+  if (!S) return;
+  z2 = zoomClamp(z2);
+  const z1 = state.zoom || 1;
+  if (Math.abs(z2 - z1) < 1e-4) return;
+  const m = [S.ux(sx), S.uy(sy)];                                   // 锚点处的图形坐标
+  const W0 = (S.xmax - S.xmin) * z1, H0 = (S.ymax - S.ymin) * z1;   // 未缩放时的视野
+  const nw = W0 / z2, nh = H0 / z2;
+  const xmin2 = m[0] - sx / S.w * nw;         // 反解新窗口左下角，使锚点仍在同一屏幕位置
+  const ymax2 = m[1] + sy / S.h * nh;
+  const cx0 = (S.xmax + S.xmin) / 2 - (state.panX || 0);            // 原始取景中心
+  const cy0 = (S.ymax + S.ymin) / 2 - (state.panY || 0);
+  state.zoom = z2;
+  state.panX = (xmin2 + nw / 2) - cx0;
+  state.panY = (ymax2 - nh / 2) - cy0;
+  layout();
+}
+function zoomBy(dir){                        // 按钮 / 快捷键：一次一档
+  const S = state.S;
+  if (!S) return;
+  const z = state.zoom || 1;
+  const nz = zoomClamp(dir > 0 ? z + ZOOM.step : z - ZOOM.step);
+  if (Math.abs(nz - z) < 1e-4) return;
+  const moved = Math.abs(state.panX || 0) > 1e-6 || Math.abs(state.panY || 0) > 1e-6;
+  state.zoom = nz;
+  // 还没动过位置、又是往大里放时，第一下把图形中心拉到画布中央
+  // （否则按视窗中心放大会裁掉图形半边）。缩小不必挪：本来就不会裁，
+  // 保持原有的居中取景，四周白边自然是对称的，不会"一跳"。
+  // 已经手动平移过，就按当前看到的地方继续缩放，别把人拽回去。
+  if (!moved && state.bbox && nz > 1){
+    const v0x = (S.xmax + S.xmin) / 2 - (state.panX || 0);
+    const v0y = (S.ymax + S.ymin) / 2 - (state.panY || 0);
+    state.panX = state.bbox.cx - v0x;
+    state.panY = state.bbox.cy - v0y;
+  }
+  layout();
+}
+function zoomReset(){
+  state.zoom = 1; state.panX = 0; state.panY = 0;
+  layout();
+}
+function syncZoomUI(){
+  const z = state.zoom || 1, b = $('zoomPct');
+  if (!b) return;
+  b.textContent = Math.round(z * 100) + '%';
+  b.classList.toggle('dirty', Math.abs(z - 1) > 1e-6 || !!state.panX || !!state.panY);
+  $('zoomOut').disabled = z <= ZOOM.min + 1e-6;
+  $('zoomIn').disabled  = z >= ZOOM.max - 1e-6;
+  document.body.classList.toggle('zoomed', Math.abs(z - 1) > 1e-3);
+  syncScrollUI();
+}
+
+function bindZoomUI(){
+  $('zoomIn').onclick = () => zoomBy(+1);
+  $('zoomOut').onclick = () => zoomBy(-1);
+  $('zoomPct').onclick = zoomReset;
+
+  /* Ctrl/⌘ + 滚轮、触控板双指缩放：以指针为锚。
+     不按修饰键不拦滚轮 —— 课上手肘碰一下触控板，图也不会跑。 */
+  $('stageWrap').addEventListener('wheel', e => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const r = $('stage').getBoundingClientRect();
+    zoomAt((state.zoom || 1) * Math.exp(-e.deltaY * 0.0018), e.clientX - r.left, e.clientY - r.top);
+  }, {passive: false});
+
+  /* 放大或缩小后：按住拖动平移（鼠标、手指、触控笔都行）。
+     缩小时也有可拖的余地 —— 图变小后四周是白边，把它推到一角好写字。
+     动点热区有自己的 pointerdown，这里只避开它，不与"拖点"抢。 */
+  const svg = $('stage');
+  let pan = null;
+  svg.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    if (Math.abs((state.zoom || 1) - 1) <= 1e-3) return;         // 100% 时没有可平移的余量
+    if (e.target.closest && e.target.closest('[data-handle]')) return;
+    const S = state.S;
+    if (!S) return;
+    pan = {sx: e.clientX, sy: e.clientY, px: state.panX || 0, py: state.panY || 0,
+           kx: (S.xmax - S.xmin) / S.w, ky: (S.ymax - S.ymin) / S.h};
+    document.body.classList.add('panning');
+    e.preventDefault();
+    try { svg.setPointerCapture?.(e.pointerId); } catch (_){}
+  });
+  /* 直接应用、不经 rAF：拖到最后松手的那一小段位移不会因为抢不过动画帧而丢掉。
+     代价与"拖红点"一致（每次 move 都重绘一遍），实测 1280 宽不卡。 */
+  svg.addEventListener('pointermove', e => {
+    if (!pan) return;
+    state.panX = pan.px - (e.clientX - pan.sx) * pan.kx;   // 向右拖 → 视野左移
+    state.panY = pan.py + (e.clientY - pan.sy) * pan.ky;   // 向下拖 → 视野上移
+    layout();
+  });
+  const endPan = () => {
+    pan = null;
+    document.body.classList.remove('panning');
+  };
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+}
+
+/* ---------- 平移滑轨 ----------
+   一根竖的管上下、一根横的管左右。三条要点：
+   ① 拇指长度 = 图占画布的可见比例：放大时是 1/倍率，缩小时就是倍率本身。
+      跟真实滚动条同理：放得越大拇指越短、能走的路越长；100% 时拇指占满整条轨道、
+      无处可走，滑轨此时直接隐藏。
+   ② 拇指位置与 state.panX/panY 双向绑定：拖图 → 滑轨跟着动，拖滑轨 → 图跟着动。
+      这里不存第二套坐标，唯一的真相仍是 panX/panY，所以两边永远不会失步。
+   ③ 可走的范围就是 computeView 里那个钳位值：span·|z−1|/2，
+      直接由当前 S 算，不再重复推导。放大、缩小共用这一个公式。
+   ------------------------------------------------------------------ */
+function sbarCap(S, axis){
+  const z = state.zoom || 1;
+  if (Math.abs(z - 1) <= 1e-9) return 0;
+  const span = axis === 'y' ? (S.ymax - S.ymin) : (S.xmax - S.xmin);
+  return span * Math.abs(z - 1) / 2;
+}
+function syncScrollUI(){
+  const S = state.S;
+  if (!S) return;
+  const z = state.zoom || 1;
+  [['scrollY', 'y'], ['scrollX', 'x']].forEach(([id, axis]) => {
+    const bar = $(id);
+    if (!bar) return;
+    const thumb = bar.firstElementChild;
+    const y = axis === 'y';
+    const tl = y ? bar.clientHeight : bar.clientWidth;   // 隐藏时是 0，下面会提前返回
+    const cap = sbarCap(S, axis);
+    if (tl <= 0 || cap <= 1e-9) return;
+    // 可见比例 = 图占画布多少：放大时 1/z（<1），缩小时就是 z 本身（<1），
+    // 100% 时正好占满。两种情况都取小于 1 的那个，拇指永远不超过轨道。
+    const th = Math.max(20, Math.round(tl * (z > 1 ? 1 / z : z)));
+    const maxTop = Math.max(0, tl - th);
+    const v = y ? (state.panY || 0) : (state.panX || 0);
+    const f = Math.max(0, Math.min(1, (v + cap) / (2 * cap)));
+    // 竖轴：看上方 = 拇指在顶部，所以要翻过来；横轴：看右侧 = 拇指在右边，正着走
+    const pos = Math.round((y ? 1 - f : f) * maxTop);
+    thumb.style[y ? 'height' : 'width'] = th + 'px';
+    thumb.style[y ? 'top' : 'left'] = pos + 'px';
+  });
+}
+/* 把拇指位置换成 pan：f = 0..1 是"从这头到那头" */
+function setPanFromThumb(axis, f){
+  const S = state.S;
+  if (!S) return;
+  const cap = sbarCap(S, axis);
+  if (cap <= 1e-9) return;
+  if (axis === 'y') state.panY = cap - 2 * cap * f;
+  else              state.panX = 2 * cap * f - cap;
+  layout();
+}
+function bindScrollBars(){
+  [['scrollY', 'y'], ['scrollX', 'x']].forEach(([id, axis]) => {
+    const bar = $(id);
+    if (!bar) return;
+    const thumb = bar.firstElementChild;
+    const y = axis === 'y';
+    let drag = null;
+    const trackLen = () => (y ? bar.clientHeight : bar.clientWidth);
+    const thumbLen = () => (y ? thumb.offsetHeight : thumb.offsetWidth);
+    const localPos = e => {
+      const r = bar.getBoundingClientRect();
+      return y ? e.clientY - r.top : e.clientX - r.left;
+    };
+    const apply = top => {
+      const maxTop = Math.max(0, trackLen() - thumbLen());
+      if (maxTop <= 0) return;
+      setPanFromThumb(axis, Math.max(0, Math.min(1, top / maxTop)));
+    };
+
+    bar.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();      // 别让画布的"拖动平移"接过去
+      const pos = localPos(e);
+      let top0;
+      if (e.target === thumb){
+        top0 = y ? thumb.offsetTop : thumb.offsetLeft;   // 抓拇指：从它现在的位置接着走
+      } else {
+        top0 = Math.max(0, Math.min(trackLen() - thumbLen(), pos - thumbLen() / 2));
+        apply(top0);                                     // 点轨道：拇指中心直接跳过来
+      }
+      drag = {top0, start: pos};
+      bar.classList.add('active');
+      try { bar.setPointerCapture?.(e.pointerId); } catch (_){}
+    });
+    bar.addEventListener('pointermove', e => {
+      if (!drag) return;
+      apply(drag.top0 + (localPos(e) - drag.start));   // 按位移走，拇指跳到鼠标下之后不会"粘住"指针
+    });
+    const end = () => { drag = null; bar.classList.remove('active'); };
+    bar.addEventListener('pointerup', end);
+    bar.addEventListener('pointercancel', end);
+  });
+}
+
+/* ---------- 手写批注 ----------
+   要点一：笔迹存的是**模型坐标**，不是屏幕像素。窗口缩放、进全屏时图形会重算视图，
+   按屏幕像素存的笔迹立刻跟图形脱开；按模型坐标存，画在顶点上的圈始终套着那个顶点。
+   要点二：每个小问一张纸（pages[qIndex]），来回翻页互不干扰。
+   要点三：只在「手写」打开时接管指针，关着的时候 canvas 不接事件，拖动动点毫无影响。
+   ------------------------------------------------------------------ */
+const INK_COLORS = [
+  {c: '#1a1a1a', n: '黑'},
+  {c: '#c0392b', n: '红'},
+  {c: '#1f6fb2', n: '蓝'},
+  {c: '#1e8449', n: '绿'}
+];
+const INK_W = {thin: 2.4, thick: 4.6};
+
+const ink = {
+  on: false, erase: false,
+  color: INK_COLORS[1].c, width: INK_W.thin,
+  page: 0,
+  pages: {},    // qIndex -> [stroke]
+  hist: {},     // qIndex -> [snapshot]（撤销栈）
+  strokes: [],  // 当前页
+  cur: null     // 正在写的那一笔
+};
+let inkErasing = false, inkRaf = 0;
+
+/* 新建一个与图形尺寸等大的后备画布（按设备像素比放大，避免笔迹发虚） */
+function inkFit(){
+  const cv = $('inkCv');
+  if (!cv) return null;
+  const r = cv.getBoundingClientRect();
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  const cw = Math.max(1, Math.round(r.width * dpr));
+  const ch = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== cw || cv.height !== ch){ cv.width = cw; cv.height = ch; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return {ctx, w: r.width, h: r.height};
+}
+
+/* 一笔 → 一条平滑路径。中间用二次贝塞尔连相邻点的中点，手写才不会是折线 */
+function inkStrokePath(ctx, st, fx, fy, k){
+  const pts = st.pts;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = st.c;
+  ctx.fillStyle = st.c;
+  if (pts.length === 1){                       // 单击 = 一个墨点
+    ctx.beginPath();
+    ctx.arc(fx(pts[0][0]), fy(pts[0][1]), Math.max(1, st.w * k / 2), 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  ctx.lineWidth = Math.max(0.6, st.w * k);
+  ctx.beginPath();
+  ctx.moveTo(fx(pts[0][0]), fy(pts[0][1]));
+  for (let i = 1; i < pts.length - 1; i++){
+    const x1 = fx(pts[i][0]), y1 = fy(pts[i][1]);
+    const x2 = fx(pts[i + 1][0]), y2 = fy(pts[i + 1][1]);
+    ctx.quadraticCurveTo(x1, y1, (x1 + x2) / 2, (y1 + y2) / 2);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(fx(last[0]), fy(last[1]));
+  ctx.stroke();
+}
+
+function inkPaint(){
+  const fit = inkFit();
+  const S = state.S;
+  if (!fit || !S) return;
+  const {ctx, w, h} = fit;
+  ctx.clearRect(0, 0, w, h);
+  const fx = x => S.px(x), fy = y => S.py(y);
+  const list = ink.cur ? ink.strokes.concat([ink.cur]) : ink.strokes;
+  for (const st of list) inkStrokePath(ctx, st, fx, fy, 1);
+}
+function inkPaintSoon(){
+  if (inkRaf) return;
+  inkRaf = requestAnimationFrame(() => { inkRaf = 0; inkPaint(); });
+}
+
+/* 指针位置 → 模型坐标 */
+function inkPos(e){
+  const r = $('inkCv').getBoundingClientRect();
+  const S = state.S;
+  return [S.ux(e.clientX - r.left), S.uy(e.clientY - r.top)];
+}
+function inkRingTo(e){
+  const ring = $('inkRing');
+  const r = $('inkCv').getBoundingClientRect();
+  ring.style.left = (e.clientX - r.left) + 'px';
+  ring.style.top = (e.clientY - r.top) + 'px';
+}
+
+/* 撤销栈：一次落笔、一次擦除前各存一份快照（结构简单、内存也可控） */
+function inkSnap(){
+  return ink.strokes.map(s => ({c: s.c, w: s.w, pts: s.pts.map(p => [p[0], p[1]])}));
+}
+function inkPushHist(){
+  const h = ink.hist[ink.page] || (ink.hist[ink.page] = []);
+  h.push(inkSnap());
+  if (h.length > 40) h.shift();
+}
+
+/* 局部擦：半径内的采样点直接删掉，剩下的断点自动分成新笔画
+   —— 效果就是白板橡皮，一笔能被擦成两截 */
+function inkEraseAt(mx, my){
+  const S = state.S;
+  const rad = 13 * (S.xmax - S.xmin) / S.w;   // 13px 的橡皮半径换成模型单位
+  const out = [];
+  let hit = false;
+  for (const st of ink.strokes){
+    let run = [];
+    for (const p of st.pts){
+      if (Math.hypot(p[0] - mx, p[1] - my) <= rad){
+        hit = true;
+        if (run.length) out.push({c: st.c, w: st.w, pts: run});
+        run = [];
+      } else run.push(p);
+    }
+    if (run.length) out.push({c: st.c, w: st.w, pts: run});
+  }
+  if (hit) ink.strokes = out;
+}
+
+function inkDown(e){
+  if (!ink.on) return;
+  e.preventDefault();
+  try { $('inkCv').setPointerCapture(e.pointerId); } catch (_){}
+  inkPushHist();
+  const p = inkPos(e);
+  if (ink.erase){ inkErasing = true; inkEraseAt(p[0], p[1]); inkPaintSoon(); return; }
+  ink.cur = {c: ink.color, w: ink.width, pts: [p]};
+  inkPaintSoon();
+}
+function inkMove(e){
+  if (!ink.on) return;
+  if (ink.erase) inkRingTo(e);
+  if (!ink.cur && !inkErasing) return;
+  e.preventDefault();
+  const p = inkPos(e);
+  if (ink.erase){ inkEraseAt(p[0], p[1]); inkPaintSoon(); return; }
+  const last = ink.cur.pts[ink.cur.pts.length - 1];
+  const S = state.S;
+  const dx = (p[0] - last[0]) / (S.xmax - S.xmin) * S.w;
+  const dy = (p[1] - last[1]) / (S.ymax - S.ymin) * S.h;
+  if (Math.hypot(dx, dy) < 1.1) return;        // 不到 1px 不记点：省内存、也不抖
+  ink.cur.pts.push(p);
+  inkPaintSoon();
+}
+function inkUp(){
+  if (!ink.on) return;
+  if (ink.cur){
+    if (ink.cur.pts.length > 1) ink.strokes.push(ink.cur);
+    ink.cur = null;
+    inkPaint();
+  }
+  inkErasing = false;
+}
+
+function inkUndo(){
+  const h = ink.hist[ink.page];
+  if (!h || !h.length) return;
+  ink.strokes = h.pop();
+  inkPaint();
+}
+function inkClear(){
+  if (!ink.strokes.length) return;
+  inkPushHist();
+  ink.strokes = [];
+  inkPaint();
+}
+function inkSetPage(i){
+  ink.page = i;
+  ink.strokes = ink.pages[i] || (ink.pages[i] = []);
+  ink.cur = null;
+  inkErasing = false;
+  inkPaint();
+}
+function inkSetErase(on){
+  ink.erase = on;
+  document.body.classList.toggle('ink-erase', on);
+  $('inkErase').classList.toggle('on', on);
+  if (on && !ink.on) inkSetOn(true);
+}
+function inkSetOn(on){
+  ink.on = on;
+  document.body.classList.toggle('ink-on', on);
+  const b = $('inkBtn');
+  b.classList.toggle('on', on);
+  b.textContent = on ? '手写中' : '手写';
+  if (!on) inkSetErase(false);
+}
+
+function buildInkUI(){
+  const box = $('inkSw');
+  INK_COLORS.forEach(o => {
+    const b = document.createElement('button');
+    b.className = 'swatch' + (o.c === ink.color ? ' on' : '');
+    b.style.background = o.c;
+    b.title = o.n + '笔';
+    b.onclick = () => {
+      ink.color = o.c;
+      box.querySelectorAll('.swatch').forEach(s => s.classList.remove('on'));
+      b.classList.add('on');
+      inkSetErase(false);                       // 挑颜色 = 回到笔
+    };
+    box.appendChild(b);
+  });
+
+  const wBtn = $('inkW');
+  const syncW = () => {
+    wBtn.textContent = ink.width === INK_W.thin ? '细笔' : '粗笔';
+    wBtn.classList.toggle('on', ink.width !== INK_W.thin);
+  };
+  wBtn.onclick = () => { ink.width = ink.width === INK_W.thin ? INK_W.thick : INK_W.thin; syncW(); };
+  syncW();
+
+  $('inkBtn').onclick = () => inkSetOn(!ink.on);
+  $('inkErase').onclick = () => inkSetErase(!ink.erase);
+  $('inkUndo').onclick = inkUndo;
+  $('inkClear').onclick = inkClear;
+
+  const cv = $('inkCv');
+  cv.addEventListener('pointerdown', inkDown);
+  cv.addEventListener('pointermove', inkMove);
+  cv.addEventListener('pointerup', inkUp);
+  cv.addEventListener('pointercancel', inkUp);
+}
+
+/* 导出时把笔迹画进同一张 PNG：坐标按导出画布重算，跟屏幕上一模一样 */
+function drawInkOn(ctx, w, h, k){
+  const S = state.S;
+  if (!S || !ink.strokes.length) return;
+  const fx = x => (x - S.xmin) / (S.xmax - S.xmin) * w * k;
+  const fy = y => (h - (y - S.ymin) / (S.ymax - S.ymin) * h) * k;
+  for (const st of ink.strokes) inkStrokePath(ctx, st, fx, fy, k);
+}
+
+/* ---------- 启动 ---------- */
+function boot(){
+  MODEL.params.forEach(p => { state.params[p.key] = p.value; });
+  buildInkUI();
+  bindZoomUI();
+  bindScrollBars();
+  buildUI();
+  const qi = parseInt(new URLSearchParams(location.search).get('q'), 10);
+  setQuestion(Number.isFinite(qi) && MODEL.questions[qi] ? qi : 0);
+  layout();
+}
+boot();
+
+/* ---------- 调试/自动化接口 ---------- */
+window.__gfig = { state, setParam, setQuestion, update, layout, render,
+  drawGraph, scanGraph, scanLocus, exportPNG, buildExportSVG, rich, plain, placeLabel,
+  ink, inkSetOn, inkSetErase, inkSetPage, inkClear, inkUndo, inkPaint, drawInkOn,
+  zoomAt, zoomBy, zoomReset, syncZoomUI, syncScrollUI, setPanFromThumb, sbarCap,
+  setToggle(cls, on){
+    const cb = document.querySelector(`#toggles input[data-cls="${cls}"]`);
+    if (cb){ cb.checked = !!on; cb.onchange(); }
+  }
+};
+
+/* ---------- 自检接口 ---------- */
+window.__selftest = function(){
+  const out = [];
+  (MODEL.tests || []).forEach(tc => {
+    let pass = false, detail = tc.expect || '';
+    try {
+      const p = Object.assign({}, state.params, tc.params || {});
+      const q = tc.q != null ? MODEL.questions[tc.q] : (tc.qid ? MODEL.questions.find(x => x.id === tc.qid) : MODEL.questions[0]);
+      const sc = MODEL.compute(p, q);
+      pass = !!tc.check(sc, p);
+    } catch (err){
+      detail = 'ERROR: ' + err.message;
+    }
+    out.push({name: tc.name, pass, detail});
+  });
+  console.table(out);
+  return out;
+};
+if (location.hash === '#selftest'){
+  setTimeout(() => {
+    const r = window.__selftest();
+    const bad = r.filter(x => !x.pass);
+    const div = document.createElement('div');
+    div.style.cssText = 'position:fixed;left:0;right:0;bottom:0;background:' +
+      (bad.length ? '#c0392b' : '#2c3e50') + ';color:#fff;padding:8px 16px;font-size:14px;z-index:9';
+    div.textContent = bad.length
+      ? `自检未通过 ${bad.length}/${r.length}：` + bad.map(b => b.name).join('；')
+      : `自检全部通过（${r.length} 项）`;
+    document.body.appendChild(div);
+  }, 300);
+}
+
+})();
+</script>
+</body>
+</html>
